@@ -1,0 +1,73 @@
+[project]
+name = "sentinel-platform"
+version = "0.1.0"
+description = "AI Reliability, Cost Intelligence & Model Optimization Platform"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "sqlalchemy>=2.0.36",
+    "alembic>=1.14.0",
+    "argon2-cffi>=23.1.0",
+    "pyjwt>=2.9.0",
+    "cryptography>=43.0.0",
+    "httpx>=0.28.0",
+    "python-multipart>=0.0.12",
+    "websockets>=14.0",
+    "structlog>=24.4.0",
+    "prometheus-client>=0.21.0",
+    "python-dotenv>=1.0.1",
+]
+
+[project.optional-dependencies]
+postgres = [
+    "psycopg[binary]>=3.2.0",
+    "pgvector>=0.3.6",
+]
+clickhouse = [
+    "clickhouse-connect>=0.8.0",
+]
+redis = [
+    "redis>=5.2.0",
+]
+ai = [
+    "langchain-core>=0.3.0",
+    "langgraph>=0.2.50",
+    "langsmith>=0.2.0",
+]
+otel = [
+    "opentelemetry-api>=1.28.0",
+    "opentelemetry-sdk>=1.28.0",
+    "opentelemetry-exporter-otlp-proto-http>=1.28.0",
+]
+desktop = [
+    "PySide6>=6.8.0",
+]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["apps", "packages", "services", "integrations"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+pythonpath = [".", "sdks/python"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+ignore = ["B008", "E501"]
