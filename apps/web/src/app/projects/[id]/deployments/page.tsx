@@ -3,6 +3,13 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { PixelCompanion } from "@/components/PixelCompanion";
+import {
+  DashboardPageHeader,
+  FolderSection,
+  StatusBadge,
+  TactileButton,
+} from "@/components/ui/SentinelUI";
 import { apiFetch, fmtUsd } from "@/lib/api";
 
 export default function DeploymentsPage() {
@@ -41,78 +48,110 @@ export default function DeploymentsPage() {
 
   return (
     <AppShell projectId={id}>
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-white">Deployments, Traces & Logs</h1>
-        <p className="text-sm text-slate-400">Release history correlated with model usage and redacted runtime logs.</p>
-      </div>
+      <DashboardPageHeader
+        eyebrow="Observability · Releases & OTLP"
+        tone="lavender"
+        title="Deployments,"
+        highlight="traces & logs"
+        subtitle="Release history correlated with model usage and redacted runtime logs."
+        rightVisual={<PixelCompanion catId="luna" state="monitoring" size={56} showProp />}
+      />
 
-      <form onSubmit={addDeploy} className="card mb-6 grid gap-3 md:grid-cols-[1fr_200px_auto]">
-        <input className="input" placeholder="Release version (e.g. v1.5.0)" value={version} onChange={(e) => setVersion(e.target.value)} />
-        <select className="input" value={env} onChange={(e) => setEnv(e.target.value)}>
-          <option value="production">production</option>
-          <option value="staging">staging</option>
-          <option value="development">development</option>
-        </select>
-        <button className="btn-primary" type="submit">Record deployment</button>
-      </form>
+      <FolderSection tab="Record deployment" tabTone="yellow" className="mb-6" bodyClassName="p-5">
+        <form onSubmit={addDeploy} className="grid gap-3 md:grid-cols-[1fr_200px_auto]">
+          <input
+            className="input"
+            placeholder="Release version (e.g. v1.5.0)"
+            value={version}
+            onChange={(e) => setVersion(e.target.value)}
+          />
+          <select className="input" value={env} onChange={(e) => setEnv(e.target.value)}>
+            <option value="production">production</option>
+            <option value="staging">staging</option>
+            <option value="development">development</option>
+          </select>
+          <TactileButton variant="yellow" type="submit">
+            Record deployment
+          </TactileButton>
+        </form>
+      </FolderSection>
 
-      <div className="mb-6 card overflow-x-auto">
-        <h2 className="mb-3 text-sm font-semibold text-white">Recent AI Telemetry Events</h2>
+      <FolderSection
+        tab="Recent AI telemetry events"
+        tabTone="mint"
+        className="mb-6"
+        bodyClassName="overflow-x-auto p-5"
+      >
         <table className="w-full text-left text-xs">
-          <thead className="border-b border-[#222938] text-slate-400">
+          <thead className="border-b border-[#DEDCD6] font-mono text-[10px] uppercase tracking-wider text-[#746D70]">
             <tr>
-              <th className="py-2 pr-3">Time</th>
-              <th className="py-2 pr-3">Feature</th>
-              <th className="py-2 pr-3">Model</th>
-              <th className="py-2 pr-3">Tokens</th>
-              <th className="py-2 pr-3">Latency</th>
-              <th className="py-2 pr-3">Status</th>
-              <th className="py-2">Est. Cost</th>
+              <th className="py-2.5 pr-3">Time</th>
+              <th className="py-2.5 pr-3">Feature</th>
+              <th className="py-2.5 pr-3">Model</th>
+              <th className="py-2.5 pr-3">Tokens</th>
+              <th className="py-2.5 pr-3">Latency</th>
+              <th className="py-2.5 pr-3">Status</th>
+              <th className="py-2.5">Est. Cost</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-[#1a202e]">
+          <tbody className="divide-y divide-[#DEDCD6]">
             {traces.events.map((ev: any) => (
-              <tr key={ev.event_id}>
-                <td className="py-2 pr-3 text-slate-400">{String(ev.timestamp).slice(11, 19)}</td>
-                <td className="py-2 pr-3 text-slate-200">{ev.feature}</td>
-                <td className="py-2 pr-3 font-mono text-sky-300">{ev.provider}/{ev.model}</td>
-                <td className="py-2 pr-3">{ev.input_tokens}/{ev.output_tokens}</td>
-                <td className="py-2 pr-3">{Math.round(ev.latency_ms)}ms</td>
-                <td className="py-2 pr-3">
-                  <span className={`badge ${ev.status === "ok" ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"}`}>
-                    {ev.status}
-                  </span>
+              <tr key={ev.event_id} className="hover:bg-[#F8FAF7]">
+                <td className="py-2.5 pr-3 font-mono text-[#746D70]">
+                  {String(ev.timestamp).slice(11, 19)}
                 </td>
-                <td className="py-2 font-mono">{fmtUsd(ev.estimated_cost_usd, 6)}</td>
+                <td className="py-2.5 pr-3 font-medium text-[#211C1D]">{ev.feature}</td>
+                <td className="py-2.5 pr-3 font-mono text-[#1E78A3]">
+                  {ev.provider}/{ev.model}
+                </td>
+                <td className="py-2.5 pr-3 font-mono">
+                  {ev.input_tokens}/{ev.output_tokens}
+                </td>
+                <td className="py-2.5 pr-3 font-mono">{Math.round(ev.latency_ms)}ms</td>
+                <td className="py-2.5 pr-3">
+                  <StatusBadge status={ev.status === "ok" ? "ok" : "error"} label={ev.status} />
+                </td>
+                <td className="py-2.5 font-mono">{fmtUsd(ev.estimated_cost_usd, 6)}</td>
               </tr>
             ))}
           </tbody>
         </table>
-      </div>
+      </FolderSection>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <div className="card">
-          <h2 className="mb-3 text-sm font-semibold text-white">Deployments</h2>
-          <div className="space-y-2 text-xs">
-            {deployments.map((d) => (
-              <div key={d.id} className="flex justify-between rounded bg-[#0b0e14] px-3 py-2">
-                <span className="font-medium text-white">{d.version} ({d.environment})</span>
-                <span className="text-slate-400">{d.source} · {d.status}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="card">
-          <h2 className="mb-3 text-sm font-semibold text-white">Redacted Logs</h2>
-          <div className="space-y-2 text-xs">
+        <FolderSection tab="Deployments" tabTone="sky" bodyClassName="space-y-2 p-5">
+          {deployments.map((d) => (
+            <div
+              key={d.id}
+              className="flex items-center justify-between rounded-[8px] border border-[#DEDCD6] bg-[#F8FAF7] px-3.5 py-2.5 text-xs"
+            >
+              <span className="font-medium text-[#211C1D]">
+                {d.version}{" "}
+                <span className="font-mono text-[#746D70]">({d.environment})</span>
+              </span>
+              <span className="font-mono text-[11px] text-[#746D70]">
+                {d.source} · {d.status}
+              </span>
+            </div>
+          ))}
+          {deployments.length === 0 && (
+            <p className="text-xs text-[#746D70]">No deployments recorded yet.</p>
+          )}
+        </FolderSection>
+
+        <FolderSection tab="Redacted logs" tabTone="peach" bodyClassName="p-4">
+          <div className="max-h-72 space-y-2 overflow-y-auto rounded-[10px] border border-[#211C1D] bg-[#211C1D] p-3.5 font-mono text-[11px] text-[#F8FAF7]">
             {logs.map((l) => (
-              <div key={l.log_id} className="rounded bg-[#0b0e14] px-3 py-2 font-mono">
-                <span className="mr-2 text-amber-300">[{l.severity}]</span>
-                <span className="text-slate-200">{l.message}</span>
+              <div key={l.log_id} className="leading-relaxed">
+                <span className="mr-2 text-[#FAE261]">[{l.severity}]</span>
+                <span className="text-[#F8FAF7]">{l.message}</span>
               </div>
             ))}
+            {logs.length === 0 && (
+              <div className="text-[#A59EA0]">Awaiting redacted runtime logs…</div>
+            )}
           </div>
-        </div>
+        </FolderSection>
       </div>
     </AppShell>
   );

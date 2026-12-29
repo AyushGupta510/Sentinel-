@@ -3,6 +3,13 @@
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AppShell } from "@/components/AppShell";
+import { PixelCompanion } from "@/components/PixelCompanion";
+import {
+  DashboardPageHeader,
+  FolderSection,
+  StatusBadge,
+  TactileButton,
+} from "@/components/ui/SentinelUI";
 import { apiFetch, fmtPct, fmtUsd } from "@/lib/api";
 
 export default function ModelAdvisorPage() {
@@ -12,7 +19,7 @@ export default function ModelAdvisorPage() {
   const [name, setName] = useState("Customer Support Workload");
   const [taskType, setTaskType] = useState("customer_support");
   const [maxLatency, setMaxLatency] = useState(2000);
-  const [qualityThreshold, setQualityThreshold] = useState(0.8);
+  const [qualityThreshold] = useState(0.8);
   const [priority, setPriority] = useState("balanced");
   const [running, setRunning] = useState(false);
 
@@ -63,107 +70,171 @@ export default function ModelAdvisorPage() {
   }
 
   async function compareStaging(recId: string) {
-    await apiFetch(`/api/v1/projects/${id}/recommendations/${recId}/compare-staging`, { method: "POST" });
+    await apiFetch(`/api/v1/projects/${id}/recommendations/${recId}/compare-staging`, {
+      method: "POST",
+    });
     await load();
   }
 
   const latest = runs[0];
+  const tierBg: Record<string, string> = {
+    lowest_cost: "#E3F6EE",
+    best_balance: "#FDF3B6",
+    best_quality: "#F1ECFE",
+  };
 
   return (
     <AppShell projectId={id}>
-      <div className="mb-6">
-        <h1 className="text-2xl font-semibold text-white">Model Advisor</h1>
-        <p className="text-sm text-slate-400">
-          Evidence-backed model alternatives ranked by quality, latency, reliability, and Cost per Successful Task.
-        </p>
-      </div>
+      <DashboardPageHeader
+        eyebrow="Engine C · Optimization"
+        tone="sky"
+        title="Model"
+        highlight="advisor"
+        subtitle="Evidence-backed model alternatives ranked by quality, latency, reliability, and Cost per Successful Task."
+        rightVisual={
+          <PixelCompanion
+            catId="byte"
+            state={running ? "working" : "thinking"}
+            size={56}
+            showProp
+          />
+        }
+      />
 
-      <form onSubmit={createAndEvaluate} className="card mb-6 grid gap-3 md:grid-cols-6">
-        <input className="input md:col-span-2" value={name} onChange={(e) => setName(e.target.value)} placeholder="Workload profile name" />
-        <select className="input" value={taskType} onChange={(e) => setTaskType(e.target.value)}>
-          <option value="customer_support">Customer support</option>
-          <option value="rag_qa">Document Q&A / RAG</option>
-          <option value="data_extraction">Data extraction</option>
-          <option value="coding">Coding assistant</option>
-          <option value="classification">Classification</option>
-          <option value="agentic">Agentic workflow</option>
-        </select>
-        <input className="input" type="number" value={maxLatency} onChange={(e) => setMaxLatency(Number(e.target.value))} placeholder="Max p95 ms" />
-        <select className="input" value={priority} onChange={(e) => setPriority(e.target.value)}>
-          <option value="balanced">Balanced</option>
-          <option value="lowest_cost">Lowest cost</option>
-          <option value="best_quality">Best quality</option>
-        </select>
-        <button className="btn-primary" type="submit" disabled={running}>
-          {running ? "Evaluating…" : "Run evaluation"}
-        </button>
-      </form>
+      <FolderSection tab="New workload evaluation" tabTone="sky" className="mb-6" bodyClassName="p-5">
+        <form onSubmit={createAndEvaluate} className="grid gap-3 md:grid-cols-6">
+          <input
+            className="input md:col-span-2"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Workload profile name"
+          />
+          <select className="input" value={taskType} onChange={(e) => setTaskType(e.target.value)}>
+            <option value="customer_support">Customer support</option>
+            <option value="rag_qa">Document Q&A / RAG</option>
+            <option value="data_extraction">Data extraction</option>
+            <option value="coding">Coding assistant</option>
+            <option value="classification">Classification</option>
+            <option value="agentic">Agentic workflow</option>
+          </select>
+          <input
+            className="input"
+            type="number"
+            value={maxLatency}
+            onChange={(e) => setMaxLatency(Number(e.target.value))}
+            placeholder="Max p95 ms"
+          />
+          <select className="input" value={priority} onChange={(e) => setPriority(e.target.value)}>
+            <option value="balanced">Balanced</option>
+            <option value="lowest_cost">Lowest cost</option>
+            <option value="best_quality">Best quality</option>
+          </select>
+          <TactileButton variant="yellow" type="submit" disabled={running}>
+            {running ? "Evaluating…" : "Run evaluation"}
+          </TactileButton>
+        </form>
+      </FolderSection>
 
       {latest ? (
         <>
           <div className="mb-6 grid gap-4 md:grid-cols-3">
             {latest.recommendations.map((rec: any) => (
-              <div key={rec.id} className="card flex flex-col justify-between border-sky-500/30">
+              <div
+                key={rec.id}
+                className="sentinel-card flex flex-col justify-between hover:border-[#211C1D]"
+                style={{ backgroundColor: tierBg[rec.tier] || "#FFFFFF" }}
+              >
                 <div>
-                  <div className="mb-2 flex items-center justify-between">
-                    <span className="badge bg-sky-500/15 uppercase text-sky-300">{rec.tier.replace("_", " ")}</span>
-                    <span className="badge bg-slate-700/60 text-slate-200">{rec.status}</span>
+                  <div className="mb-3 flex items-center justify-between gap-2">
+                    <span className="rounded-full border border-[#211C1D] bg-white px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase text-[#211C1D]">
+                      {rec.tier.replace("_", " ")}
+                    </span>
+                    <StatusBadge status={rec.status} />
                   </div>
-                  <div className="text-lg font-semibold text-white">{rec.provider}/{rec.model_id}</div>
-                  <p className="mt-2 text-xs leading-relaxed text-slate-300">{rec.rationale}</p>
+                  <div className="font-display text-lg font-semibold text-[#211C1D]">
+                    {rec.provider}/{rec.model_id}
+                  </div>
+                  <p className="mt-2 text-xs leading-relaxed text-[#564F51]">{rec.rationale}</p>
                 </div>
-                <div className="mt-4 flex flex-wrap gap-2">
-                  <button className="btn-primary text-xs" onClick={() => decide(rec.id, "accept_staging")}>Stage test</button>
-                  <button className="btn-secondary text-xs" onClick={() => compareStaging(rec.id)}>Compare</button>
-                  <button className="btn-secondary text-xs" onClick={() => decide(rec.id, "rollout")}>Approve rollout</button>
-                  <button className="btn-secondary text-xs text-rose-300" onClick={() => decide(rec.id, "reject")}>Reject</button>
+                <div className="mt-5 flex flex-wrap gap-2">
+                  <button className="btn-dark px-3 py-1.5 text-[11px]" onClick={() => decide(rec.id, "accept_staging")}>
+                    Stage test
+                  </button>
+                  <button className="btn-secondary px-3 py-1.5 text-[11px]" onClick={() => compareStaging(rec.id)}>
+                    Compare
+                  </button>
+                  <button className="btn-primary px-3 py-1.5 text-[11px]" onClick={() => decide(rec.id, "rollout")}>
+                    Approve
+                  </button>
+                  <button
+                    className="btn-secondary border-[#EB97AB] px-3 py-1.5 text-[11px] text-[#6C1630]"
+                    onClick={() => decide(rec.id, "reject")}
+                  >
+                    Reject
+                  </button>
                 </div>
               </div>
             ))}
           </div>
 
-          <div className="card overflow-x-auto">
-            <div className="mb-3 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-white">Candidate Evaluation Matrix</h2>
-              <span className="text-xs text-slate-400">{latest.summary}</span>
+          <FolderSection
+            tab="Candidate evaluation matrix"
+            tabTone="mint"
+            bodyClassName="overflow-x-auto p-5"
+          >
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-[#746D70]">{latest.summary}</span>
             </div>
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-[#222938] text-slate-400">
+              <thead className="border-b border-[#DEDCD6] font-mono text-[10px] uppercase tracking-wider text-[#746D70]">
                 <tr>
-                  <th className="py-2 pr-4">Model</th>
-                  <th className="py-2 pr-4">Quality</th>
-                  <th className="py-2 pr-4">p50 / p95</th>
-                  <th className="py-2 pr-4">Reliability</th>
-                  <th className="py-2 pr-4">Cost / Successful Task</th>
-                  <th className="py-2 pr-4">Score</th>
-                  <th className="py-2">Constraints</th>
+                  <th className="py-2.5 pr-4">Model</th>
+                  <th className="py-2.5 pr-4">Quality</th>
+                  <th className="py-2.5 pr-4">p50 / p95</th>
+                  <th className="py-2.5 pr-4">Reliability</th>
+                  <th className="py-2.5 pr-4">Cost / Successful Task</th>
+                  <th className="py-2.5 pr-4">Score</th>
+                  <th className="py-2.5">Constraints</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#1a202e]">
+              <tbody className="divide-y divide-[#DEDCD6]">
                 {latest.results.map((r: any) => (
-                  <tr key={r.id}>
-                    <td className="py-2.5 pr-4 font-medium text-white">{r.provider}/{r.model_id}</td>
-                    <td className="py-2.5 pr-4">{fmtPct(r.quality_score)}</td>
-                    <td className="py-2.5 pr-4">{Math.round(r.latency_p50_ms)} / {Math.round(r.latency_p95_ms)}ms</td>
-                    <td className="py-2.5 pr-4">{fmtPct(r.reliability_rate)}</td>
-                    <td className="py-2.5 pr-4 font-mono text-sky-300">{fmtUsd(r.cost_per_successful_task, 6)}</td>
-                    <td className="py-2.5 pr-4">{r.composite_score.toFixed(3)}</td>
-                    <td className="py-2.5">
+                  <tr key={r.id} className="hover:bg-[#F8FAF7]">
+                    <td className="py-3 pr-4 font-medium text-[#211C1D]">
+                      {r.provider}/{r.model_id}
+                    </td>
+                    <td className="py-3 pr-4 font-mono">{fmtPct(r.quality_score)}</td>
+                    <td className="py-3 pr-4 font-mono">
+                      {Math.round(r.latency_p50_ms)} / {Math.round(r.latency_p95_ms)}ms
+                    </td>
+                    <td className="py-3 pr-4 font-mono">{fmtPct(r.reliability_rate)}</td>
+                    <td className="py-3 pr-4 font-mono font-semibold text-[#1E78A3]">
+                      {fmtUsd(r.cost_per_successful_task, 6)}
+                    </td>
+                    <td className="py-3 pr-4 font-mono">{r.composite_score.toFixed(3)}</td>
+                    <td className="py-3">
                       {r.passed_constraints ? (
-                        <span className="badge bg-emerald-500/15 text-emerald-300">Passed</span>
+                        <StatusBadge status="healthy" label="Passed" />
                       ) : (
-                        <span className="text-amber-300">{r.disqualification_reason}</span>
+                        <span className="font-mono text-[11px] text-[#6E5200]">
+                          {r.disqualification_reason}
+                        </span>
                       )}
                     </td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
+          </FolderSection>
         </>
       ) : (
-        <div className="card py-12 text-center text-sm text-slate-400">
-          {workloads.length === 0 ? "Create a workload profile above to run your first model comparison." : "No evaluation runs yet."}
+        <div className="flex flex-col items-center rounded-[12px] border border-dashed border-[#C8C5BE] bg-white px-6 py-14 text-center">
+          <PixelCompanion catId="byte" state="thinking" size={72} showProp />
+          <p className="mt-4 max-w-md text-sm text-[#564F51]">
+            {workloads.length === 0
+              ? "Create a workload profile above to run your first model comparison."
+              : "No evaluation runs yet."}
+          </p>
         </div>
       )}
     </AppShell>

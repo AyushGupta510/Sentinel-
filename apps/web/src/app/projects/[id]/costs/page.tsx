@@ -4,6 +4,14 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { AppShell } from "@/components/AppShell";
+import { PixelCompanion } from "@/components/PixelCompanion";
+import {
+  DashboardPageHeader,
+  FolderSection,
+  MonoLabel,
+  SentinelChartTooltip,
+  TactileButton,
+} from "@/components/ui/SentinelUI";
 import { apiFetch, fmtUsd } from "@/lib/api";
 
 export default function CostsPage() {
@@ -52,67 +60,95 @@ export default function CostsPage() {
 
   return (
     <AppShell projectId={id}>
-      <div className="mb-6 flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-semibold text-white">Cost Intelligence</h1>
-          <p className="text-sm text-slate-400">Token accounting with versioned price snapshots and explicit reconciliation types.</p>
-        </div>
-        <button className="btn-secondary" onClick={runAnomalyCheck}>Detect anomalies</button>
-      </div>
+      <DashboardPageHeader
+        eyebrow="Engine B · Spend Accounting"
+        tone="peach"
+        title="Cost"
+        highlight="intelligence"
+        subtitle="Token accounting with versioned price snapshots and explicit reconciliation types."
+        rightVisual={<PixelCompanion catId="pixel" state="working" size={56} showProp />}
+        actions={
+          <TactileButton variant="outline" size="sm" onClick={runAnomalyCheck}>
+            Detect anomalies
+          </TactileButton>
+        }
+      />
 
       {summary && (
         <>
-          <div className="mb-4 grid gap-4 md:grid-cols-4">
-            <div className="card">
-              <div className="text-xs text-slate-400">Estimated API Cost</div>
-              <div className="mt-1 text-2xl font-semibold text-white">{fmtUsd(summary.estimated_api_cost_usd)}</div>
-              <div className="text-[11px] text-amber-300">Observed usage × snapshot</div>
-            </div>
-            <div className="card">
-              <div className="text-xs text-slate-400">Provider-Reported Billed</div>
-              <div className="mt-1 text-2xl font-semibold text-white">{fmtUsd(summary.provider_reported_billed_usd)}</div>
-              <div className="text-[11px] text-sky-300">Reported by provider</div>
-            </div>
-            <div className="card">
-              <div className="text-xs text-slate-400">Invoice-Reconciled</div>
-              <div className="mt-1 text-2xl font-semibold text-white">{fmtUsd(summary.invoice_reconciled_usd)}</div>
-              <div className="text-[11px] text-emerald-300">Confirmed statement</div>
-            </div>
-            <div className="card">
-              <div className="text-xs text-slate-400">Retry Overhead</div>
-              <div className="mt-1 text-2xl font-semibold text-white">{fmtUsd(summary.retry_cost_usd)}</div>
-              <div className="text-[11px] text-slate-400">Cost/success: {fmtUsd(summary.cost_per_successful_op_usd, 5)}</div>
-            </div>
+          <div className="mb-3 grid gap-3.5 md:grid-cols-4">
+            {[
+              {
+                label: "Estimated API Cost",
+                value: fmtUsd(summary.estimated_api_cost_usd),
+                note: "Observed usage × snapshot",
+                accent: "#FAE261",
+              },
+              {
+                label: "Provider-Reported Billed",
+                value: fmtUsd(summary.provider_reported_billed_usd),
+                note: "Reported by provider",
+                accent: "#C5E7F5",
+              },
+              {
+                label: "Invoice-Reconciled",
+                value: fmtUsd(summary.invoice_reconciled_usd),
+                note: "Confirmed statement",
+                accent: "#B9E7D5",
+              },
+              {
+                label: "Retry Overhead",
+                value: fmtUsd(summary.retry_cost_usd),
+                note: `Cost/success: ${fmtUsd(summary.cost_per_successful_op_usd, 5)}`,
+                accent: "#F9C9B2",
+              },
+            ].map((card) => (
+              <div key={card.label} className="sentinel-card relative overflow-hidden p-4">
+                <span className="absolute inset-x-0 top-0 h-[4px]" style={{ backgroundColor: card.accent }} />
+                <div className="mono-label text-[10px] uppercase text-[#746D70]">{card.label}</div>
+                <div className="mt-2 font-mono text-2xl font-semibold tabular-nums text-[#211C1D]">
+                  {card.value}
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-[#746D70]">{card.note}</div>
+              </div>
+            ))}
           </div>
 
-          <p className="mb-6 text-xs text-slate-500">{summary.disclaimer}</p>
+          <p className="mb-6 font-mono text-[11px] text-[#746D70]">{summary.disclaimer}</p>
 
           <div className="mb-6 grid gap-4 lg:grid-cols-2">
-            <div className="card">
-              <h2 className="mb-3 text-sm font-medium text-white">Spend by Model</h2>
+            <div className="sentinel-card">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="font-display text-base font-semibold text-[#211C1D]">Spend by Model</h2>
+                <MonoLabel tone="sky">usd</MonoLabel>
+              </div>
               <div className="h-56">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={summary.by_model}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e2534" />
-                    <XAxis dataKey="key" stroke="#64748b" fontSize={11} />
-                    <YAxis stroke="#64748b" fontSize={11} />
-                    <Tooltip contentStyle={{ background: "#0f141e", border: "1px solid #263042" }} />
-                    <Bar dataKey="estimated_cost_usd" fill="#38bdf8" name="Est. USD" radius={[4, 4, 0, 0]} />
-                    <Bar dataKey="retry_cost_usd" fill="#f59e0b" name="Retry USD" radius={[4, 4, 0, 0]} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#DEDCD6" />
+                    <XAxis dataKey="key" stroke="#746D70" fontSize={11} />
+                    <YAxis stroke="#746D70" fontSize={11} />
+                    <Tooltip content={<SentinelChartTooltip formatter={(v) => fmtUsd(Number(v), 4)} />} />
+                    <Bar dataKey="estimated_cost_usd" fill="#1E78A3" name="Est. USD" radius={[4, 4, 0, 0]} />
+                    <Bar dataKey="retry_cost_usd" fill="#C85625" name="Retry USD" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
             </div>
-            <div className="card">
-              <h2 className="mb-3 text-sm font-medium text-white">Spend by Feature</h2>
+
+            <div className="sentinel-card">
+              <div className="mb-3 flex items-center justify-between">
+                <h2 className="font-display text-base font-semibold text-[#211C1D]">Spend by Feature</h2>
+                <MonoLabel tone="mint">usd</MonoLabel>
+              </div>
               <div className="h-56">
                 <ResponsiveContainer width="100%" height="100%">
                   <BarChart data={summary.by_feature}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="#1e2534" />
-                    <XAxis dataKey="key" stroke="#64748b" fontSize={11} />
-                    <YAxis stroke="#64748b" fontSize={11} />
-                    <Tooltip contentStyle={{ background: "#0f141e", border: "1px solid #263042" }} />
-                    <Bar dataKey="estimated_cost_usd" fill="#10b981" name="Est. USD" radius={[4, 4, 0, 0]} />
+                    <CartesianGrid strokeDasharray="3 3" stroke="#DEDCD6" />
+                    <XAxis dataKey="key" stroke="#746D70" fontSize={11} />
+                    <YAxis stroke="#746D70" fontSize={11} />
+                    <Tooltip content={<SentinelChartTooltip formatter={(v) => fmtUsd(Number(v), 4)} />} />
+                    <Bar dataKey="estimated_cost_usd" fill="#0F8E62" name="Est. USD" radius={[4, 4, 0, 0]} />
                   </BarChart>
                 </ResponsiveContainer>
               </div>
@@ -121,33 +157,52 @@ export default function CostsPage() {
         </>
       )}
 
-      <div className="mb-6 card">
-        <h2 className="mb-3 text-sm font-semibold text-white">Cost Anomalies</h2>
+      <FolderSection tab="Cost anomalies" tabTone="pink" className="mb-6" bodyClassName="p-5">
         {anomalies.length === 0 ? (
-          <p className="text-xs text-slate-400">No anomalies detected yet.</p>
+          <p className="text-xs text-[#746D70]">No anomalies detected yet.</p>
         ) : (
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             {anomalies.map((a) => (
-              <div key={a.id} className="rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
-                <div className="font-medium text-amber-300">
+              <div
+                key={a.id}
+                className="rounded-[10px] border border-[#EB97AB] bg-[#FCE6EB]/55 p-3.5 text-xs"
+              >
+                <div className="font-mono font-semibold text-[#6C1630]">
                   {a.dimension}: {a.dimension_value} (+{a.delta_pct}%)
                 </div>
-                <div className="mt-0.5 text-slate-300">{a.explanation}</div>
+                <div className="mt-1 text-[#211C1D]">{a.explanation}</div>
               </div>
             ))}
           </div>
         )}
-      </div>
+      </FolderSection>
 
-      <form onSubmit={addBilled} className="card grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
-        <input className="input" placeholder="Provider (e.g. openai)" value={provider} onChange={(e) => setProvider(e.target.value)} />
-        <select className="input" value={costType} onChange={(e) => setCostType(e.target.value)}>
-          <option value="provider_billed">Provider-reported billed</option>
-          <option value="invoice_reconciled">Invoice-reconciled</option>
-        </select>
-        <input className="input" type="number" step="0.0001" required placeholder="Amount USD" value={amount} onChange={(e) => setAmount(e.target.value)} />
-        <button className="btn-primary" type="submit">Record billing</button>
-      </form>
+      <FolderSection tab="Record billing reconciliation" tabTone="yellow" bodyClassName="p-5">
+        <form onSubmit={addBilled} className="grid gap-3 md:grid-cols-[1fr_1fr_1fr_auto]">
+          <input
+            className="input"
+            placeholder="Provider (e.g. openai)"
+            value={provider}
+            onChange={(e) => setProvider(e.target.value)}
+          />
+          <select className="input" value={costType} onChange={(e) => setCostType(e.target.value)}>
+            <option value="provider_billed">Provider-reported billed</option>
+            <option value="invoice_reconciled">Invoice-reconciled</option>
+          </select>
+          <input
+            className="input"
+            type="number"
+            step="0.0001"
+            required
+            placeholder="Amount USD"
+            value={amount}
+            onChange={(e) => setAmount(e.target.value)}
+          />
+          <TactileButton variant="yellow" type="submit">
+            Record billing
+          </TactileButton>
+        </form>
+      </FolderSection>
     </AppShell>
   );
 }
