@@ -12,6 +12,11 @@ from packages.core.logging import configure_logging, get_logger
 from packages.core.models import Project
 from packages.core.queue import get_runtime_bus
 from services.cost_intelligence.engine import detect_cost_anomalies
+from services.notifications.hub import (
+    create_notification,
+    notification_to_payload,
+    publish_notification_event,
+)
 from services.reliability.engine import evaluate_alert_rules
 
 logger = get_logger(__name__)
@@ -35,8 +40,36 @@ def run_worker_cycle() -> dict[str, int]:
         for project in projects:
             incs = evaluate_alert_rules(db, store, project.org_id, project.id, now=now)
             incidents_created += len(incs)
+            if incs:
+                note = create_notification(
+                    db,
+                    org_id=project.org_id,
+                    project_id=project.id,
+                    severity="critical",
+                    category="incident",
+                    title=f"{len(incs)} new incident(s) detected",
+                    body=f"Project '{project.name}' crossed a reliability threshold.",
+                    link=f"/projects/{project.id}/incidents",
+                    cat_state="critical",
+                )
+                publish_notification_event(project.org_id, notification_to_payload(note))
+
             anoms = detect_cost_anomalies(db, store, project.org_id, project.id)
             anomalies_detected += len(anoms)
+            if anoms:
+                note = create_notification(
+                    db,
+                    org_id=project.org_id,
+                    project_id=project.id,
+                    severity="warning",
+                    category="cost",
+                    title=f"{len(anoms)} cost anomaly/anomalies detected",
+                    body=anoms[0].explanation[:240],
+                    link=f"/projects/{project.id}/costs",
+                    cat_state="warning",
+                )
+                publish_notification_event(project.org_id, notification_to_payload(note))
+
             cutoff = now - timedelta(days=max(1, project.retention_days))
             rows_pruned += store.delete_older_than(project.id, cutoff, org_id=project.org_id)
 

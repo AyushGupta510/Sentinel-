@@ -73,6 +73,9 @@ def ingest_logs_endpoint(
     store: AnalyticsStore = Depends(get_store),
 ):
     project, _ = auth
+    max_batch = get_settings().max_ingest_batch_size
+    if len(payload.logs) > max_batch:
+        raise HTTPException(status_code=413, detail=f"Batch exceeds max size of {max_batch}")
     count = ingest_logs(store, project, payload.logs)
     return {"accepted": count}
 
@@ -84,6 +87,9 @@ def ingest_metrics_endpoint(
     store: AnalyticsStore = Depends(get_store),
 ):
     project, _ = auth
+    max_batch = get_settings().max_ingest_batch_size
+    if len(payload.metrics) > max_batch:
+        raise HTTPException(status_code=413, detail=f"Batch exceeds max size of {max_batch}")
     count = ingest_metrics(store, project, payload.metrics)
     return {"accepted": count}
 

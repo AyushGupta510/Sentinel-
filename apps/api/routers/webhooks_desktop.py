@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
-from apps.api.deps import get_current_user, get_store
+from apps.api.deps import get_bus, get_current_user, get_store
 from integrations.github.analyzer import parse_github_deployment_webhook
 from integrations.sentry.adapter import parse_sentry_webhook_to_log
 from integrations.vercel.client import parse_vercel_webhook
@@ -41,6 +41,7 @@ from packages.core.models import (
     User,
     VerificationRecord,
 )
+from packages.core.queue import RuntimeBus
 from packages.core.security import decode_token, hash_api_key, verify_hmac_signature
 from services.ingestion.pipeline import ingest_logs
 from services.notifications.hub import hub
@@ -195,7 +196,13 @@ async def github_webhook(
     db: Session = Depends(get_db),
 ):
     body = await request.body()
-    secret = get_settings().github_webhook_secret
+    settings = get_settings()
+    secret = settings.github_webhook_secret
+    if settings.env == "production" and not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="GITHUB_WEBHOOK_SECRET must be configured in production",
+        )
     if secret and not verify_hmac_signature(body, x_hub_signature_256, secret, prefix="sha256="):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid GitHub webhook signature")
 
@@ -226,7 +233,13 @@ async def vercel_webhook(
     db: Session = Depends(get_db),
 ):
     body = await request.body()
-    secret = get_settings().vercel_webhook_secret
+    settings = get_settings()
+    secret = settings.vercel_webhook_secret
+    if settings.env == "production" and not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="VERCEL_WEBHOOK_SECRET must be configured in production",
+        )
     if secret and not verify_hmac_signature(body, x_vercel_signature, secret, prefix=""):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Vercel signature")
     payload = await request.json()
@@ -243,10 +256,21 @@ async def vercel_webhook(
 @router.post("/api/v1/webhooks/sentry")
 async def sentry_webhook(
     request: Request,
+    sentry_hook_signature: str | None = Header(default=None, alias="Sentry-Hook-Signature"),
     project_id: str | None = Query(default=None),
     db: Session = Depends(get_db),
     store: AnalyticsStore = Depends(get_store),
 ):
+    body = await request.body()
+    settings = get_settings()
+    secret = settings.sentry_webhook_secret
+    if settings.env == "production" and not secret:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="SENTRY_WEBHOOK_SECRET must be configured in production",
+        )
+    if secret and not verify_hmac_signature(body, sentry_hook_signature, secret, prefix=""):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid Sentry webhook signature")
     payload = await request.json()
     project = db.get(Project, project_id) if project_id else None
     if not project:
@@ -420,8 +444,17 @@ def start_desktop_pairing(
 @router.post("/api/v1/desktop/pair/claim", status_code=status.HTTP_201_CREATED)
 def claim_desktop_pairing(
     payload: PairClaimRequest,
+    request: Request,
     db: Session = Depends(get_db),
+    bus: RuntimeBus = Depends(get_bus),
 ):
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, _remaining = bus.rate_limiter.allow(f"pair_claim:{client_ip}", limit=10, window_seconds=60)
+    if not allowed:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many pairing attempts; please wait a minute and try again",
+        )
     normalized = _normalize_pairing_code(payload.pairing_code)
     if not normalized:
         raise HTTPException(status_code=400, detail="Invalid pairing code format")
@@ -785,7 +818,7 @@ def _dashboard_links(base_url: str, projects: list[Project]) -> list[dict[str, s
         first = projects[0]
         links.append({"label": f"{first.name} Overview", "url": f"{base}/projects/{first.id}"})
         links.append({"label": "Incidents", "url": f"{base}/projects/{first.id}/incidents"})
-        links.append({"label": "Model Advisor", "url": f"{base}/projects/{first.id}/models"})
+        links.append({"label": "Model Advisor", "url": f"{base}/projects/{first.id}/advisor"})
     return links
 
 

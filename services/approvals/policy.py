@@ -1,16 +1,12 @@
 from __future__ import annotations
 
-import ipaddress
-import socket
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from urllib.parse import urlparse
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from packages.core.analytics import AnalyticsStore
-from packages.core.config import get_settings
 from packages.core.models import (
     AlertRule,
     ApprovalRequest,
@@ -20,31 +16,11 @@ from packages.core.models import (
     Project,
     VerificationRecord,
 )
-from services.notifications.hub import dispatch_signed_webhook
+from services.notifications.hub import dispatch_signed_webhook, validate_outbound_webhook_url
 
 
 def _validate_outbound_webhook_url(url: str) -> None:
-    """Block SSRF targets (non-HTTP(S), HTTP in prod, loopback/private/link-local IPs)."""
-    parsed = urlparse(url.strip())
-    scheme = parsed.scheme.lower()
-    if scheme not in ("http", "https"):
-        raise ValueError("Webhook URL must use http:// or https://")
-    if get_settings().env == "production" and scheme != "https":
-        raise ValueError("Webhook URL must use https:// in production")
-    host = (parsed.hostname or "").strip().lower()
-    if not host:
-        raise ValueError("Webhook URL is missing a valid hostname")
-    if host in ("localhost", "metadata.google.internal"):
-        raise ValueError("Webhook URL cannot target internal/loopback hosts")
-    try:
-        infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80))
-    except socket.gaierror as exc:
-        raise ValueError(f"Could not resolve webhook hostname '{host}'") from exc
-    for info in infos:
-        ip_str = info[4][0]
-        ip_obj = ipaddress.ip_address(ip_str)
-        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
-            raise ValueError(f"Webhook URL resolves to blocked internal IP range ({ip_str})")
+    validate_outbound_webhook_url(url)
 
 # Deterministic action policy allowlist.
 # The LLM can ONLY propose actions; this code decides authorization, risk, and required role.

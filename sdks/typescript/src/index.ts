@@ -6,6 +6,7 @@ export interface SentinelConfig {
   deploymentId?: string;
   capturePrompts?: boolean;
   maxBufferSize?: number;
+  autoFlushIntervalMs?: number;
 }
 
 export interface TrackOptions {
@@ -26,6 +27,9 @@ export interface OperationContext {
 const REDACTION_PATTERNS: Array<[RegExp, string]> = [
   [/\bsk-[A-Za-z0-9_\-]{16,}\b/g, "[REDACTED_API_KEY]"],
   [/\bgh[pousr]_[A-Za-z0-9]{20,}\b/g, "[REDACTED_GITHUB_TOKEN]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED_AWS_KEY]"],
+  [/\bsnt_[A-Za-z0-9_\-]{16,}\b/g, "[REDACTED_SENTINEL_KEY]"],
+  [/\bcat_[A-Za-z0-9_\-]{16,}\b/g, "[REDACTED_DEVICE_TOKEN]"],
   [/\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b/g, "[REDACTED_EMAIL]"],
   [/bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED_TOKEN]"],
 ];
@@ -59,6 +63,8 @@ export class Sentinel {
   private readonly capturePrompts: boolean;
   private readonly maxBufferSize: number;
   private buffer: Array<Record<string, unknown>> = [];
+  private dropped = 0;
+  private flushTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(config: SentinelConfig) {
     this.apiKey = config.apiKey;
@@ -68,6 +74,14 @@ export class Sentinel {
     this.deploymentId = config.deploymentId || "";
     this.capturePrompts = Boolean(config.capturePrompts);
     this.maxBufferSize = config.maxBufferSize || 1000;
+    if (config.autoFlushIntervalMs && config.autoFlushIntervalMs > 0) {
+      this.flushTimer = setInterval(() => {
+        void this.flush();
+      }, config.autoFlushIntervalMs);
+      if (typeof (this.flushTimer as { unref?: () => void }).unref === "function") {
+        (this.flushTimer as { unref: () => void }).unref();
+      }
+    }
   }
 
   private sanitizeAttributes(attrs?: Record<string, unknown>): Record<string, unknown> {
@@ -154,6 +168,7 @@ export class Sentinel {
   private enqueue(event: Record<string, unknown>): void {
     if (this.buffer.length >= this.maxBufferSize) {
       this.buffer.shift();
+      this.dropped += 1;
     }
     this.buffer.push({
       ...event,
@@ -164,21 +179,41 @@ export class Sentinel {
     });
   }
 
-  async flush(): Promise<{ sent: number }> {
-    if (this.buffer.length === 0) return { sent: 0 };
+  async flush(): Promise<{ sent: number; dropped: number; error?: string }> {
+    if (this.buffer.length === 0) return { sent: 0, dropped: this.dropped };
     const batch = this.buffer.splice(0, 100);
-    const resp = await fetch(`${this.endpoint}/api/v1/ingest/events`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Sentinel-API-Key": this.apiKey,
-      },
-      body: JSON.stringify({ events: batch }),
-    });
-    if (!resp.ok) {
+    try {
+      const resp = await fetch(`${this.endpoint}/api/v1/ingest/events`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Sentinel-API-Key": this.apiKey,
+        },
+        body: JSON.stringify({ events: batch }),
+      });
+      if (resp.status === 429 || resp.status >= 500) {
+        this.buffer.unshift(...batch);
+        return { sent: 0, dropped: this.dropped, error: `HTTP ${resp.status}` };
+      }
+      if (!resp.ok) {
+        // Permanent 4xx (e.g., 401 bad key, 400/413): drop batch instead of retrying forever.
+        this.dropped += batch.length;
+        return { sent: 0, dropped: this.dropped, error: `HTTP ${resp.status}` };
+      }
+      return { sent: batch.length, dropped: this.dropped };
+    } catch (err) {
+      // Never crash host application on transient network outages.
       this.buffer.unshift(...batch);
-      throw new Error(`Sentinel ingest failed: HTTP ${resp.status}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      return { sent: 0, dropped: this.dropped, error: msg };
     }
-    return { sent: batch.length };
+  }
+
+  async close(): Promise<void> {
+    if (this.flushTimer) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+    await this.flush();
   }
 }

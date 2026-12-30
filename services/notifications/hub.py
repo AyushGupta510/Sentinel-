@@ -1,18 +1,49 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
+import socket
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import WebSocket
 from sqlalchemy.orm import Session
 
+from packages.core.config import get_settings
 from packages.core.logging import get_logger
 from packages.core.models import Notification
+from packages.core.queue import get_runtime_bus
 from packages.core.security import sign_webhook_payload
 
 logger = get_logger(__name__)
+
+NOTIFICATIONS_PUBSUB_CHANNEL = "notifications"
+
+
+def validate_outbound_webhook_url(url: str) -> None:
+    """Block SSRF targets (non-HTTP(S), HTTP in prod, loopback/private/link-local IPs)."""
+    parsed = urlparse((url or "").strip())
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("Webhook URL must use http:// or https://")
+    if get_settings().env == "production" and scheme != "https":
+        raise ValueError("Webhook URL must use https:// in production")
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        raise ValueError("Webhook URL is missing a valid hostname")
+    if host in ("localhost", "metadata.google.internal"):
+        raise ValueError("Webhook URL cannot target internal/loopback hosts")
+    try:
+        infos = socket.getaddrinfo(host, parsed.port or (443 if scheme == "https" else 80))
+    except socket.gaierror as exc:
+        raise ValueError(f"Could not resolve webhook hostname '{host}'") from exc
+    for info in infos:
+        ip_str = info[4][0]
+        ip_obj = ipaddress.ip_address(ip_str)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+            raise ValueError(f"Webhook URL resolves to blocked internal IP range ({ip_str})")
 
 # Valid desktop cat states from product specification:
 # Idle, Working, Healthy, Warning, Critical, Success, Offline
@@ -134,6 +165,12 @@ class NotificationHub:
 hub = NotificationHub()
 
 
+def publish_notification_event(org_id: str, message: dict[str, Any]) -> int:
+    """Publish a notification event to the RuntimeBus Pub/Sub so separate worker/API processes stay synced."""
+    envelope = {"org_id": org_id, "message": message}
+    return get_runtime_bus().pubsub.publish(NOTIFICATIONS_PUBSUB_CHANNEL, envelope)
+
+
 def create_notification(
     db: Session,
     *,
@@ -147,13 +184,15 @@ def create_notification(
     cat_state: str | None = None,
     user_id: str | None = None,
 ) -> Notification:
-    state = cat_state if cat_state in VALID_CAT_STATES else severity_to_cat_state(severity, category)
+    norm_severity = (severity or "info").strip().lower()
+    norm_category = (category or "system").strip().lower()
+    state = cat_state if cat_state in VALID_CAT_STATES else severity_to_cat_state(norm_severity, norm_category)
     note = Notification(
         org_id=org_id,
         project_id=project_id,
         user_id=user_id,
-        severity=severity,
-        category=category,
+        severity=norm_severity,
+        category=norm_category,
         title=title,
         body=body,
         link=link,
@@ -185,7 +224,8 @@ def notification_to_payload(note: Notification) -> dict[str, Any]:
 
 
 async def dispatch_signed_webhook(url: str, payload: dict[str, Any], secret: str = "") -> dict[str, Any]:
-    """Dispatch a Slack-compatible signed outbound webhook payload."""
+    """Dispatch a Slack-compatible signed outbound webhook payload with SSRF protection."""
+    validate_outbound_webhook_url(url)
     body = json.dumps(payload, default=str).encode("utf-8")
     headers = {"Content-Type": "application/json", "User-Agent": "Sentinel-Webhook/0.1"}
     if secret:

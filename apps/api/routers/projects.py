@@ -27,8 +27,8 @@ from packages.core.models import (
     User,
 )
 from packages.core.queue import RuntimeBus
-from packages.core.security import encrypt_secret, generate_api_key
-from services.approvals.policy import record_audit
+from packages.core.security import decrypt_secret, encrypt_secret, generate_api_key
+from services.approvals.policy import can_role_decide, record_audit
 from services.onboarding.service import build_onboarding_snippets
 from services.reliability.engine import ensure_default_alert_rules
 
@@ -124,11 +124,15 @@ def create_project(
         mem = db.scalar(select(Membership).where(Membership.user_id == user.id).order_by(Membership.created_at.asc()))
         if not mem:
             raise HTTPException(status_code=400, detail="User belongs to no organization")
+        if not can_role_decide(mem.role, "developer"):
+            raise HTTPException(status_code=403, detail="Requires role 'developer' or higher to create projects")
         org_id = mem.org_id
     else:
         mem = db.scalar(select(Membership).where(Membership.user_id == user.id, Membership.org_id == org_id))
         if not mem:
             raise HTTPException(status_code=403, detail="Tenant access denied")
+        if not can_role_decide(mem.role, "developer"):
+            raise HTTPException(status_code=403, detail="Requires role 'developer' or higher to create projects")
 
     base_slug = _slug(payload.name)
     slug = base_slug
@@ -375,7 +379,25 @@ async def analyze_github_repo(
     repo_url = payload.repo_url or project.repo_url
     if not repo_url:
         raise HTTPException(status_code=400, detail="repo_url is required")
-    res = await fetch_and_analyze_github_repo(repo_url, token=get_settings().github_api_token)
+    gh_token = get_settings().github_api_token
+    gh_conn = db.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.project_id == project.id,
+            IntegrationConnection.org_id == project.org_id,
+            IntegrationConnection.provider == "github",
+        )
+    )
+    if gh_conn and gh_conn.encrypted_credentials:
+        try:
+            creds = json.loads(decrypt_secret(gh_conn.encrypted_credentials))
+            per_project_token = str(
+                creds.get("token") or creds.get("access_token") or creds.get("api_token") or ""
+            ).strip()
+            if per_project_token:
+                gh_token = per_project_token
+        except (ValueError, json.JSONDecodeError):
+            pass
+    res = await fetch_and_analyze_github_repo(repo_url, token=gh_token)
     analysis = RepoAnalysis(
         org_id=project.org_id,
         project_id=project.id,

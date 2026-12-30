@@ -6,26 +6,42 @@ from typing import Any
 
 import httpx
 
+from packages.core.config import get_settings
+
 # STRICT SECURITY RULE: Never read, inspect, or transmit .env files or credential files.
 _FORBIDDEN_FILE_PATTERNS = (".env", ".pem", ".key", "id_rsa", "credentials.json", "secrets.")
 
 _INSPECTABLE_FILES = {
     "requirements.txt",
     "pyproject.toml",
+    "poetry.lock",
+    "uv.lock",
     "package.json",
     "setup.py",
     "vercel.json",
+    "render.yaml",
     "dockerfile",
     "streamlit_app.py",
     "app.py",
     "main.py",
+    "server.js",
+    "server.ts",
+    "index.ts",
+    "index.tsx",
+    "route.ts",
+    "next.config.mjs",
+    "next.config.ts",
     "config.toml",
 }
 
+_SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next"}
+
 _MODEL_ID_REGEX = re.compile(
-    r"\b(gpt-4o-mini|gpt-4o|gpt-4-turbo|gpt-3\.5-turbo|claude-3-5-sonnet[^\s'\"`]*|"
-    r"claude-3-5-haiku[^\s'\"`]*|claude-3-opus[^\s'\"`]*|gemini-2\.5-pro|gemini-2\.0-flash|"
-    r"gemini-1\.5-pro|gemini-1\.5-flash|llama-3\.3-70b[^\s'\"`]*|mistral-small[^\s'\"`]*)\b"
+    r"\b(gpt-4\.1[^\s'\"`]*|gpt-4o-mini|gpt-4o|gpt-4-turbo|gpt-3\.5-turbo|o3-mini|o1-mini|"
+    r"claude-3-5-sonnet[^\s'\"`]*|claude-3-5-haiku[^\s'\"`]*|claude-3-opus[^\s'\"`]*|"
+    r"gemini-2\.5-pro|gemini-2\.5-flash|gemini-2\.0-flash|gemini-1\.5-pro|gemini-1\.5-flash|"
+    r"llama-3\.3-70b[^\s'\"`]*|llama-3\.1-8b[^\s'\"`]*|mixtral-8x7b[^\s'\"`]*|"
+    r"deepseek-[a-z0-9\-]+|mistral-small[^\s'\"`]*)\b"
 )
 
 
@@ -69,8 +85,11 @@ def analyze_repository_files(files: dict[str, str], repo_url: str = "") -> dict[
     for label, token in (
         ("OpenAI SDK", "openai"),
         ("Anthropic SDK", "anthropic"),
+        ("Groq SDK", "groq"),
         ("Google Gemini SDK", "google-genai"),
         ("Google GenerativeAI", "google.generativeai"),
+        ("Cohere SDK", "cohere"),
+        ("DeepSeek", "deepseek"),
         ("LangChain", "langchain"),
         ("LangGraph", "langgraph"),
         ("LiteLLM", "litellm"),
@@ -157,46 +176,95 @@ def parse_github_repo_slug(repo_url: str) -> str | None:
 
 
 async def fetch_and_analyze_github_repo(repo_url: str, token: str = "") -> dict[str, Any]:
-    """Fetch read-only repository file metadata & dependency manifests via GitHub REST API."""
+    """Fetch read-only repository file metadata & dependency manifests via GitHub REST API.
+
+    Uses the recursive Git tree API so nested repos (src/, app/, backend/, etc.) are inspected.
+    Local filesystem fallback is strictly disabled in production.
+    """
     slug = parse_github_repo_slug(repo_url)
     if not slug:
-        # Local filesystem analysis fallback (explicitly skips .env & secrets).
-        path = Path(repo_url)
-        if path.exists() and path.is_dir():
-            files: dict[str, str] = {}
-            for p in path.rglob("*"):
-                if not p.is_file() or is_forbidden_file(p.name):
-                    continue
-                if any(part in ("node_modules", ".git", ".venv", "__pycache__") for part in p.parts):
-                    continue
-                if p.name.lower() in _INSPECTABLE_FILES or p.suffix in (".py", ".ts", ".tsx", ".js"):
-                    try:
-                        if p.stat().st_size < 100_000:
-                            files[str(p.relative_to(path))] = p.read_text(encoding="utf-8", errors="ignore")
-                    except OSError:
+        # Local filesystem analysis fallback (development/test only; never allowed in production).
+        if get_settings().env != "production":
+            path = Path(repo_url)
+            if path.exists() and path.is_dir():
+                files: dict[str, str] = {}
+                for p in path.rglob("*"):
+                    if not p.is_file() or is_forbidden_file(p.name):
                         continue
-                if len(files) >= 40:
-                    break
-            return analyze_repository_files(files, repo_url=repo_url)
-        return analyze_repository_files({}, repo_url=repo_url)
+                    if any(part in _SKIP_DIRS for part in p.parts):
+                        continue
+                    if p.name.lower() in _INSPECTABLE_FILES or p.suffix in (".py", ".ts", ".tsx", ".js"):
+                        try:
+                            if p.stat().st_size < 100_000:
+                                files[str(p.relative_to(path))] = p.read_text(encoding="utf-8", errors="ignore")
+                        except OSError:
+                            continue
+                    if len(files) >= 40:
+                        break
+                res = analyze_repository_files(files, repo_url=repo_url)
+                res["error"] = None
+                return res
+        res = analyze_repository_files({}, repo_url=repo_url)
+        res["error"] = "Invalid GitHub repository URL. Provide 'https://github.com/owner/repo' or 'owner/repo'."
+        return res
 
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "Sentinel-Repo-Analyzer/0.1"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
 
-    files = {}
+    files: dict[str, str] = {}
+    error_msg: str | None = None
+    max_files = 18
+
     async with httpx.AsyncClient(timeout=15.0) as client:
-        resp = await client.get(f"https://api.github.com/repos/{slug}/contents", headers=headers)
-        if resp.is_success:
-            for item in resp.json():
-                name = item.get("name", "")
-                if item.get("type") != "file" or is_forbidden_file(name):
+        tree_resp = await client.get(
+            f"https://api.github.com/repos/{slug}/git/trees/HEAD?recursive=1",
+            headers=headers,
+        )
+        if tree_resp.status_code == 404:
+            error_msg = (
+                "Repository not found or is private. Check the URL or connect a GitHub token with read access."
+            )
+        elif tree_resp.status_code == 401:
+            error_msg = "GitHub authentication failed. Check or rotate your GitHub token."
+        elif tree_resp.status_code == 403:
+            remaining = tree_resp.headers.get("x-ratelimit-remaining")
+            if remaining == "0":
+                error_msg = "GitHub API rate limit exceeded. Configure a GitHub token to raise the limit."
+            else:
+                error_msg = "Access forbidden by GitHub. Ensure the token has read access to this repository."
+        elif not tree_resp.is_success:
+            error_msg = f"GitHub API returned HTTP {tree_resp.status_code} while reading '{slug}'."
+        else:
+            tree = tree_resp.json().get("tree") or []
+            candidates: list[tuple[int, str]] = []
+            for entry in tree:
+                if entry.get("type") != "blob":
                     continue
-                if name.lower() in _INSPECTABLE_FILES and item.get("download_url"):
-                    fresp = await client.get(item["download_url"], headers=headers)
-                    if fresp.is_success and len(fresp.text) < 100_000:
-                        files[name] = fresp.text
-    return analyze_repository_files(files, repo_url=repo_url)
+                rel_path = str(entry.get("path") or "")
+                parts = rel_path.split("/")
+                if any(part in _SKIP_DIRS for part in parts[:-1]):
+                    continue
+                name = parts[-1]
+                if is_forbidden_file(name):
+                    continue
+                if name.lower() in _INSPECTABLE_FILES and int(entry.get("size") or 0) < 100_000:
+                    # Prefer shallower manifest/entrypoint files first.
+                    candidates.append((len(parts), rel_path))
+            candidates.sort(key=lambda x: (x[0], x[1]))
+
+            for _depth, rel_path in candidates[:max_files]:
+                raw_resp = await client.get(
+                    f"https://api.github.com/repos/{slug}/contents/{rel_path}",
+                    headers={**headers, "Accept": "application/vnd.github.raw+json"},
+                )
+                if raw_resp.is_success and len(raw_resp.text) < 100_000:
+                    files[rel_path] = raw_resp.text
+
+    res = analyze_repository_files(files, repo_url=repo_url)
+    res["files_scanned"] = sorted(files.keys())
+    res["error"] = error_msg
+    return res
 
 
 def parse_github_deployment_webhook(payload: dict[str, Any], event_type: str) -> dict[str, Any] | None:

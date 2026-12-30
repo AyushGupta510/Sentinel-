@@ -23,6 +23,7 @@ from packages.core.models import (
     EvalRun,
     Incident,
     InvestigationRun,
+    Membership,
     ModelCatalogEntry,
     ModelPriceSnapshot,
     ModelRecommendation,
@@ -764,6 +765,17 @@ def get_model_catalog(db: Session = Depends(get_db)):
 
 @router.post("/admin/models/sync-litellm")
 async def trigger_litellm_sync(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    is_admin = db.scalar(
+        select(Membership.id).where(
+            Membership.user_id == user.id,
+            Membership.role.in_(("admin", "owner")),
+        ).limit(1)
+    )
+    if not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Requires 'admin' or 'owner' role to sync the model pricing catalog",
+        )
     return await sync_litellm_cost_map(db)
 
 

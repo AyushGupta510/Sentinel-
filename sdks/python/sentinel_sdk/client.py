@@ -15,6 +15,8 @@ _CLIENT_REDACTION_PATTERNS = [
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bsnt_[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_SENTINEL_KEY]"),
+    (re.compile(r"\bcat_[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_DEVICE_TOKEN]"),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*"), "Bearer [REDACTED_TOKEN]"),
     (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 ]
@@ -231,10 +233,20 @@ class Sentinel:
                     headers={"X-Sentinel-API-Key": self.api_key},
                     json={"events": batch},
                 )
-                resp.raise_for_status()
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    # Transient server/rate-limit failure: requeue best-effort.
+                    with self._lock:
+                        for item in reversed(batch):
+                            self._buffer.appendleft(item)
+                    return {"sent": 0, "error": f"HTTP {resp.status_code}", "queued": len(self._buffer)}
+                if not resp.is_success:
+                    # Permanent 4xx failure (e.g., 401 bad key, 400/413): drop batch instead of retrying forever.
+                    with self._lock:
+                        self._dropped += len(batch)
+                    return {"sent": 0, "dropped": self._dropped, "error": f"HTTP {resp.status_code}"}
                 return {"sent": len(batch), "dropped": self._dropped, "response": resp.json()}
         except Exception as exc:
-            # Never crash host application; return items to buffer best-effort.
+            # Never crash host application; return items to buffer best-effort on network errors.
             with self._lock:
                 for item in reversed(batch):
                     self._buffer.appendleft(item)
