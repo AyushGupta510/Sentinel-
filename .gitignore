@@ -54,3 +54,11 @@ out/
 # OS files
 .DS_Store
 Thumbs.db
+
+**/target/
+node_modules/
+.next/
+dist/
+.env
+.env.*
+!.env.example
