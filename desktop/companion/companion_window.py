@@ -5,7 +5,6 @@ import webbrowser
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -21,13 +20,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from desktop.companion.state_machine import CatActivity, CatStateMachine
+from desktop.companion.settings import (
+    MAX_SPRITE_SCALE,
+    MIN_SPRITE_SCALE,
+    CompanionSettings,
+)
+from desktop.companion.sprite_renderer import SpriteRenderer
+from desktop.companion.state_machine import CatStateMachine
 from desktop.companion.universe import (
     ACTIVITIES,
-    CHARACTERS,
     CHARACTER_MAP,
+    CHARACTERS,
     COLORS,
-    portrait_path,
 )
 from desktop.companion.world_widget import SentinelWorldWidget
 
@@ -119,15 +123,18 @@ class SettingsDialog(QDialog):
         api_url: str,
         dashboard_url: str,
         parent: QWidget | None = None,
+        *,
+        settings: CompanionSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.machine = machine
+        self.settings = settings
         self.setWindowTitle("Sentinel Companion Settings")
-        self.resize(400, 340)
+        self.resize(410, 440)
         self.setStyleSheet(_style_sheet())
 
         layout = QVBoxLayout(self)
-        layout.setSpacing(12)
+        layout.setSpacing(10)
 
         lbl_char = QLabel("Active Astronaut Cat")
         lbl_char.setObjectName("Title")
@@ -140,7 +147,28 @@ class SettingsDialog(QDialog):
         layout.addWidget(lbl_char)
         layout.addWidget(self.char_box)
 
-        self.pause_chk = QCheckBox("Pause desktop notifications")
+        scale_row = QHBoxLayout()
+        scale_lbl = QLabel("Companion Scale (pixel-perfect)")
+        self.scale_box = QComboBox()
+        for sc in range(MIN_SPRITE_SCALE, MAX_SPRITE_SCALE + 1):
+            self.scale_box.addItem(f"{sc}× ({32 * sc}px)", sc)
+        cur_scale = settings.sprite_scale if settings else 4
+        s_idx = self.scale_box.findData(cur_scale)
+        if s_idx >= 0:
+            self.scale_box.setCurrentIndex(s_idx)
+        scale_row.addWidget(scale_lbl)
+        scale_row.addWidget(self.scale_box)
+        layout.addLayout(scale_row)
+
+        self.quiet_chk = QCheckBox("Quiet mode (sleep & suppress non-essential bubbles)")
+        self.quiet_chk.setChecked(machine.quiet_mode)
+        layout.addWidget(self.quiet_chk)
+
+        self.allow_crit_chk = QCheckBox("Show critical alerts even in quiet mode")
+        self.allow_crit_chk.setChecked(machine.allow_critical_in_quiet)
+        layout.addWidget(self.allow_crit_chk)
+
+        self.pause_chk = QCheckBox("Pause all notifications")
         self.pause_chk.setChecked(machine.paused)
         layout.addWidget(self.pause_chk)
 
@@ -171,11 +199,22 @@ class SettingsDialog(QDialog):
 
     def _save(self) -> None:
         self.machine.set_character(str(self.char_box.currentData()))
-        self.machine.paused = self.pause_chk.isChecked()
+        self.machine.set_quiet_mode(
+            self.quiet_chk.isChecked(),
+            allow_critical=self.allow_crit_chk.isChecked(),
+        )
+        self.machine.set_paused(self.pause_chk.isChecked())
         self.machine.reduced_motion = self.reduced_chk.isChecked()
         self.machine.event_filters = {
             k for k, cb in self.filter_checks.items() if cb.isChecked()
         }
+        if self.settings is not None:
+            self.settings.active_character = self.machine.active_character
+            self.settings.quiet_mode = self.machine.quiet_mode
+            self.settings.allow_critical_in_quiet = self.machine.allow_critical_in_quiet
+            self.settings.reduced_motion = self.machine.reduced_motion
+            self.settings.event_filters = sorted(self.machine.event_filters)
+            self.settings.sprite_scale = int(self.scale_box.currentData())
         self.accept()
 
 
@@ -188,13 +227,17 @@ class SentinelCompanionWindow(QMainWindow):
         *,
         api_url: str,
         dashboard_url: str,
+        renderer: SpriteRenderer | None = None,
         on_toggle_mini=None,
+        on_settings_changed=None,
     ) -> None:
         super().__init__()
         self.machine = machine
         self.api_url = api_url.rstrip("/")
         self.dashboard_url = dashboard_url.rstrip("/")
+        self._renderer = renderer or SpriteRenderer()
         self.on_toggle_mini = on_toggle_mini
+        self.on_settings_changed = on_settings_changed
         self._start_time = time.monotonic()
 
         self.setWindowTitle("Sentinel — AI Desktop Companion")
@@ -251,7 +294,7 @@ class SentinelCompanionWindow(QMainWindow):
         center = QHBoxLayout()
         center.setSpacing(12)
 
-        self.world = SentinelWorldWidget(self.machine)
+        self.world = SentinelWorldWidget(self.machine, renderer=self._renderer)
         self.world.object_clicked.connect(self._on_world_click)
         center.addWidget(self.world, stretch=3)
 
@@ -265,7 +308,7 @@ class SentinelCompanionWindow(QMainWindow):
 
         head_row = QHBoxLayout()
         self.avatar_lbl = QLabel()
-        self.avatar_lbl.setFixedSize(64, 64)
+        self.avatar_lbl.setFixedSize(68, 68)
         self.avatar_lbl.setStyleSheet(f"background: {COLORS['surfaceInput']}; border: 1.5px solid {COLORS['electricCyan']}; border-radius: 8px;")
         head_text = QVBoxLayout()
         self.char_name_lbl = QLabel("Sentinel")
@@ -388,6 +431,8 @@ class SentinelCompanionWindow(QMainWindow):
     def _on_char_changed(self, _idx: int) -> None:
         cid = str(self.char_combo.currentData())
         self.machine.set_character(cid)
+        if self.on_settings_changed:
+            self.on_settings_changed()
         self.refresh_ui()
 
     def _toggle_follow(self) -> None:
@@ -406,6 +451,8 @@ class SentinelCompanionWindow(QMainWindow):
             idx = self.char_combo.findData(self.machine.active_character)
             if idx >= 0:
                 self.char_combo.setCurrentIndex(idx)
+            if self.on_settings_changed:
+                self.on_settings_changed()
             self.refresh_ui()
 
     def refresh_ui(self) -> None:
@@ -423,11 +470,8 @@ class SentinelCompanionWindow(QMainWindow):
         self.char_title_lbl.setText(meta["title"])
         self.char_title_lbl.setStyleSheet(f"color: {meta['trim']}; font-weight: 600; font-size: 12px;")
 
-        p = portrait_path(meta["id"])
-        if p.exists():
-            pix = QPixmap(str(p)).scaled(
-                56, 56, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.FastTransformation
-            )
+        pix = self._renderer.portrait_pixmap(meta["id"], size=64)
+        if pix is not None:
             self.avatar_lbl.setPixmap(pix)
             self.avatar_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
 

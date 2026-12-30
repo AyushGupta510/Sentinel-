@@ -25,6 +25,7 @@ POSE_ORDER: list[str] = [
 ]
 
 POSE_INDEX: dict[str, int] = {name: idx for idx, name in enumerate(POSE_ORDER)}
+FRAME_COUNT: int = len(POSE_ORDER)
 
 FALLBACK_COLORS: dict[str, str] = {
     "midnightNavy": "#10182B",
@@ -133,15 +134,24 @@ ACTIVITIES: list[dict[str, Any]] = UNIVERSE_SPEC.get("activities", FALLBACK_ACTI
 ACTIVITY_MAP: dict[str, dict[str, Any]] = {a["id"]: a for a in ACTIVITIES}
 
 
+def resolve_character_id(cat_id: str | None) -> str:
+    candidate = str(cat_id or "").strip().lower()
+    if candidate in CHARACTER_MAP:
+        return candidate
+    return "sentinel"
+
+
 def sprite_sheet_path(cat_id: str) -> Path:
-    p = SPRITES_DIR / f"{cat_id}_sheet.png"
+    resolved = resolve_character_id(cat_id)
+    p = SPRITES_DIR / f"{resolved}_sheet.png"
     if p.exists():
         return p
     return SPRITES_DIR / "sentinel_sheet.png"
 
 
 def portrait_path(cat_id: str) -> Path:
-    p = SPRITES_DIR / f"{cat_id}.png"
+    resolved = resolve_character_id(cat_id)
+    p = SPRITES_DIR / f"{resolved}.png"
     if p.exists():
         return p
     return SPRITES_DIR / "sentinel.png"

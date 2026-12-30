@@ -11,20 +11,21 @@ from PySide6.QtGui import (
     QPainter,
     QPainterPath,
     QPen,
-    QPixmap,
     QRadialGradient,
 )
 from PySide6.QtWidgets import QToolTip, QWidget
 
-from desktop.companion.state_machine import CatActivity, CatState, CatStateMachine
+from desktop.companion.sprite_renderer import SpriteRenderer
+from desktop.companion.state_machine import (
+    CatActivity,
+    CatStateMachine,
+    resolve_animation_pose,
+)
 from desktop.companion.universe import (
     CHARACTER_MAP,
+    CHARACTERS,
     COLORS,
-    POSE_INDEX,
-    sprite_sheet_path,
 )
-
-FRAME_COUNT = 13
 
 
 @dataclass
@@ -48,18 +49,25 @@ class SentinelWorldWidget(QWidget):
 
     object_clicked = Signal(str)
 
-    def __init__(self, machine: CatStateMachine, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        machine: CatStateMachine,
+        parent: QWidget | None = None,
+        *,
+        renderer: SpriteRenderer | None = None,
+    ) -> None:
         super().__init__(parent)
         self.machine = machine
+        self._renderer = renderer or SpriteRenderer()
         self.setMinimumSize(640, 420)
         self.setMouseTracking(True)
 
         self._phase = 0.0
+        self._tick_count = 0
         self._cat_x = 0.48
         self._target_x = 0.48
         self._mouse_nx = 0.0
         self._mouse_ny = 0.0
-        self._sprites: dict[str, QPixmap] = {}
         self._particles: list[FloatingParticle] = []
         self._stars = [
             (random.Random(i * 17).random(), random.Random(i * 31).random() * 0.56, i % 4 == 0, i * 1.1)
@@ -67,17 +75,10 @@ class SentinelWorldWidget(QWidget):
         ]
 
         self._hotspots: dict[str, QRectF] = {}
-        self._load_sprites()
 
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
         self._timer.start(50)  # smooth 20 FPS, very light CPU usage
-
-    def _load_sprites(self) -> None:
-        for cid in ("sentinel", "nova", "pixel", "luna", "byte"):
-            p = sprite_sheet_path(cid)
-            if p.exists():
-                self._sprites[cid] = QPixmap(str(p))
 
     def spawn_burst(self, text: str, color: str = "#FFC66B", count: int = 4) -> None:
         w = max(self.width(), 640)
@@ -100,6 +101,7 @@ class SentinelWorldWidget(QWidget):
         self.update()
 
     def _tick(self) -> None:
+        self._tick_count = (self._tick_count + 1) % 240
         if not self.machine.reduced_motion:
             self._phase += 0.1
         self.machine.blink_tick = (self.machine.blink_tick + 1) % 72
@@ -167,14 +169,7 @@ class SentinelWorldWidget(QWidget):
                 return
 
     def _draw_sprite(self, p: QPainter, cat_id: str, pose: str, rect: QRectF) -> None:
-        sheet = self._sprites.get(cat_id)
-        if sheet is None or sheet.isNull():
-            return
-        idx = POSE_INDEX.get(pose, 0)
-        fw = sheet.width() // FRAME_COUNT
-        fh = sheet.height()
-        src = QRectF(idx * fw, 0, fw, fh)
-        p.drawPixmap(rect, sheet, src)
+        self._renderer.draw_pose(p, cat_id, pose, rect)
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -259,9 +254,9 @@ class SentinelWorldWidget(QWidget):
         wf_grad.addColorStop(1.0, QColor(119, 156, 255, 20))
         p.setBrush(wf_grad)
         p.drawRect(QRectF(wf_x, lp.bottom() + 4, 14, h * 0.78 - lp.bottom()))
-        # Companion cat on left platform (Nova or Pixel)
+        # Companion cat on left platform (exact 2x nearest-neighbor scale = 64x64)
         left_cat = "nova" if self.machine.active_character != "nova" else "sentinel"
-        self._draw_sprite(p, left_cat, "investigating", QRectF(lp.center().x() - 26, lp.top() - 50, 52, 52))
+        self._draw_sprite(p, left_cat, "investigating", QRectF(round(lp.center().x() - 32), round(lp.top() - 62), 64, 64))
 
         # Right floating platform (Byte / Luna hangs out here!)
         rp = QRectF(w * 0.72 + px_shift * 0.7, h * 0.39 + float_bob_r, w * 0.20, 18)
@@ -272,7 +267,7 @@ class SentinelWorldWidget(QWidget):
         p.setBrush(QColor(COLORS["sunsetOrange"]))
         p.drawRect(QRectF(rp.x() + 16, rp.bottom(), rp.width() - 32, 4))
         right_cat = "byte" if self.machine.active_character != "byte" else "luna"
-        self._draw_sprite(p, right_cat, "thinking", QRectF(rp.center().x() - 26, rp.top() - 50, 52, 52))
+        self._draw_sprite(p, right_cat, "thinking", QRectF(round(rp.center().x() - 32), round(rp.top() - 62), 64, 64))
 
         # 6. Main Foreground Cliffside Deck & Shimmering Horizon Band
         deck_y = h * 0.74
@@ -351,28 +346,33 @@ class SentinelWorldWidget(QWidget):
         p.setBrush(QColor("#333A66"))
         p.drawRect(QRectF(term_rect.x() + 22, term_rect.y() + 48, 20, 18))
 
-        # 11. Primary Interactive Astronaut Cat!
+        # 11. Primary Interactive Astronaut Cat (exact 4x native frame size = 128x128)
         cat_act = self.machine.activity
-        pose = cat_act.value
-        if pose == "idle" and self.machine.blink_tick >= 66:
-            pose = "blink"
-        bob = (
-            abs(math.sin(self._phase * 2.4)) * -10
-            if cat_act in (CatActivity.EXCITED, CatActivity.CELEBRATING)
-            else math.sin(self._phase * 1.6) * 3
+        pose = resolve_animation_pose(
+            cat_act,
+            self._tick_count,
+            self.machine.blink_tick,
+            reduced_motion=self.machine.reduced_motion,
         )
-        cat_size = 112
-        cat_rect = QRectF(w * self._cat_x - cat_size / 2, deck_y - cat_size + 8 + bob, cat_size, cat_size)
+        bob = 0
+        if not self.machine.reduced_motion:
+            bob = round(
+                abs(math.sin(self._phase * 2.4)) * -10
+                if cat_act in (CatActivity.EXCITED, CatActivity.CELEBRATING)
+                else math.sin(self._phase * 1.6) * 3
+            )
+        cat_size = 128
+        cat_rect = QRectF(round(w * self._cat_x - cat_size / 2), round(deck_y - cat_size + 10 + bob), cat_size, cat_size)
         self._hotspots["main_cat"] = cat_rect
 
         # Subtle ground shadow & accent halo
         p.setBrush(QColor(16, 24, 43, 120))
-        p.drawEllipse(QPointF(cat_rect.center().x(), deck_y + 4), 34, 8)
-        cat_meta = CHARACTER_MAP.get(self.machine.active_character, {})
+        p.drawEllipse(QPointF(cat_rect.center().x(), deck_y + 4), 38, 8)
+        cat_meta = CHARACTER_MAP.get(self.machine.active_character, CHARACTERS[0])
         halo_c = QColor(cat_meta.get("trim", COLORS["electricCyan"]))
         halo_c.setAlpha(45)
         p.setBrush(halo_c)
-        p.drawEllipse(QPointF(cat_rect.center().x(), cat_rect.center().y() + 4), 48, 44)
+        p.drawEllipse(QPointF(cat_rect.center().x(), cat_rect.center().y() + 4), 54, 48)
 
         self._draw_sprite(p, self.machine.active_character, pose, cat_rect)
 

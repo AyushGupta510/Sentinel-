@@ -239,6 +239,27 @@ def delete_desktop_device(
     db.commit()
 
 
+def _compute_org_health(db: Session, org_id: str) -> tuple[str, int, int]:
+    """Compute canonical operational CatState, open incident count, and project count for an org."""
+    open_incs = list(
+        db.scalars(
+            select(Incident).where(
+                Incident.org_id == org_id,
+                Incident.status.in_(("open", "investigating", "awaiting_approval")),
+            )
+        ).all()
+    )
+    projects = list(db.scalars(select(Project).where(Project.org_id == org_id)).all())
+    overall_health = "healthy" if projects else "idle"
+    if any(i.severity == "critical" for i in open_incs):
+        overall_health = "critical"
+    elif any(i.status == "investigating" for i in open_incs):
+        overall_health = "working"
+    elif open_incs:
+        overall_health = "warning"
+    return overall_health, len(open_incs), len(projects)
+
+
 @router.get("/api/v1/desktop/state")
 def get_desktop_state(
     x_sentinel_device_token: str | None = Header(default=None, alias="X-Sentinel-Device-Token"),
@@ -257,29 +278,15 @@ def get_desktop_state(
         raise HTTPException(status_code=401, detail="Invalid or disabled device token")
 
     dev.last_seen_at = datetime.now(UTC)
-    open_incs = list(
-        db.scalars(
-            select(Incident).where(
-                Incident.org_id == dev.org_id,
-                Incident.status.in_(("open", "investigating", "awaiting_approval")),
-            )
-        ).all()
-    )
-    projects = list(db.scalars(select(Project).where(Project.org_id == dev.org_id)).all())
-    overall_health = "healthy" if projects else "idle"
-    if any(i.severity == "critical" for i in open_incs):
-        overall_health = "critical"
-    elif any(i.status == "investigating" for i in open_incs):
-        overall_health = "working"
-    elif open_incs:
-        overall_health = "warning"
+    overall_health, open_incident_count, project_count = _compute_org_health(db, dev.org_id)
     db.commit()
     return {
         "device_id": dev.id,
         "paused": dev.paused,
+        "event_filters": dev.event_filters,
         "cat_state": overall_health,
-        "open_incidents": len(open_incs),
-        "projects": len(projects),
+        "open_incidents": open_incident_count,
+        "projects": project_count,
         "dashboard_url": get_settings().public_web_url,
         "updated_at": datetime.now(UTC).isoformat(),
     }
@@ -319,12 +326,22 @@ async def notifications_ws(
         await websocket.close(code=4401)
         return
 
+    overall_health, open_incident_count, _ = _compute_org_health(db, org_id)
     await hub.connect(org_id, websocket, device_meta=device_meta)
     try:
-        await websocket.send_json({"type": "connected", "org_id": org_id, "cat_state": "healthy"})
+        await websocket.send_json(
+            {
+                "type": "connected",
+                "org_id": org_id,
+                "cat_state": overall_health,
+                "open_incidents": open_incident_count,
+            }
+        )
         while True:
             msg = await websocket.receive_text()
             if msg == "ping":
                 await websocket.send_json({"type": "pong"})
     except WebSocketDisconnect:
+        pass
+    finally:
         await hub.disconnect(org_id, websocket)

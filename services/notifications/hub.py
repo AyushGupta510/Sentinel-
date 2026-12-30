@@ -70,7 +70,7 @@ class NotificationHub:
                 if meta.get("paused") or not meta.get("enabled", True):
                     continue
                 filters = meta.get("event_filters")
-                if filters and cat_category and cat_category not in filters:
+                if filters is not None and cat_category and cat_category not in filters:
                     continue
             try:
                 await ws.send_json(message)
