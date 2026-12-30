@@ -585,6 +585,8 @@ class Notification(Base):
     link: Mapped[str] = mapped_column(String(255), default="", nullable=False)
     cat_state: Mapped[str] = mapped_column(String(32), default="idle", nullable=False)
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    acknowledged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, index=True)
+    acknowledged_by_type: Mapped[str | None] = mapped_column(String(32), nullable=True)  # user|desktop
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
 
 
@@ -595,13 +597,36 @@ class DesktopDevice(Base):
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     device_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    platform: Mapped[str] = mapped_column(String(32), default="unknown", nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     enabled: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     paused: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     event_filters: Mapped[list[str]] = mapped_column(
         JSON, default=lambda: ["incident", "cost", "approval", "verification"], nullable=False
     )
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class DesktopPairingSession(Base):
+    __tablename__ = "desktop_pairing_sessions"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    device_name: Mapped[str] = mapped_column(String(120), default="Sentinel Desktop", nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    event_filters: Mapped[list[str]] = mapped_column(
+        JSON, default=lambda: ["incident", "cost", "approval", "verification"], nullable=False
+    )
+    token_expires_days: Mapped[int] = mapped_column(Integer, default=90, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_device_id: Mapped[str | None] = mapped_column(
+        ForeignKey("desktop_devices.id", ondelete="SET NULL"), nullable=True
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

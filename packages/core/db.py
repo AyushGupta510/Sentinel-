@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import contextmanager
 
-from sqlalchemy import create_engine, event, text
+from sqlalchemy import create_engine, event, inspect, text
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -57,12 +57,49 @@ def get_session_factory() -> sessionmaker[Session]:
     return _SessionLocal
 
 
+def _ensure_additive_columns(engine: Engine) -> None:
+    """Safely add newly introduced nullable/defaulted columns on existing SQLite/Postgres DBs."""
+    inspector = inspect(engine)
+    table_names = set(inspector.get_table_names())
+    is_pg = engine.dialect.name == "postgresql"
+    dt_type = "TIMESTAMPTZ" if is_pg else "DATETIME"
+
+    migrations: dict[str, list[tuple[str, str]]] = {
+        "notifications": [
+            ("acknowledged_at", dt_type),
+            ("acknowledged_by_type", "VARCHAR(32)"),
+        ],
+        "desktop_devices": [
+            ("platform", "VARCHAR(32) NOT NULL DEFAULT 'unknown'"),
+            ("token_expires_at", dt_type),
+            ("revoked_at", dt_type),
+        ],
+    }
+
+    with engine.begin() as conn:
+        for table, cols in migrations.items():
+            if table not in table_names:
+                continue
+            existing = {c["name"] for c in inspector.get_columns(table)}
+            for col_name, col_ddl in cols:
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {col_name} {col_ddl}"))
+        if "notifications" in table_names:
+            conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_notifications_acknowledged_at "
+                    "ON notifications (acknowledged_at)"
+                )
+            )
+
+
 def init_db() -> None:
     engine = get_engine()
     if engine.dialect.name == "postgresql":
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
     Base.metadata.create_all(bind=engine)
+    _ensure_additive_columns(engine)
 
 
 def get_db() -> Generator[Session, None, None]:
