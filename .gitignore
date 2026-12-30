@@ -32,3 +32,25 @@ sentinel_local.db*
 *.log
 
 # Never touch or ignore Obsidian Vault docs separately
+
+# Rust build artifacts
+target/
+**/target/
+
+# Node dependencies
+node_modules/
+**/node_modules/
+
+# Frontend build output
+dist/
+.next/
+out/
+
+# Environment secrets
+.env
+.env.*
+!.env.example
+
+# OS files
+.DS_Store
+Thumbs.db
