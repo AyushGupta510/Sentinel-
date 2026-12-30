@@ -3,6 +3,8 @@ from __future__ import annotations
 import hashlib
 import math
 import re
+import time
+from typing import Any
 
 import httpx
 
@@ -56,14 +58,46 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     return dot / (na * nb)
 
 
+def embed_text_sync(text: str) -> tuple[list[float], str]:
+    """Generate an embedding synchronously.
+
+    Uses configured external dense embeddings (OpenAI / OpenAI-compatible) when available,
+    falling back gracefully to deterministic local hashing vectors for offline/Groq mode.
+    Returns (vector, source) where source is 'external_dense' or 'local_hash'.
+    """
+    settings = get_settings()
+    if settings.embedding_provider in ("openai", "openai_compatible") and settings.embedding_api_key:
+        base_url = (
+            settings.llm_base_url.rstrip("/")
+            if (settings.embedding_provider == "openai_compatible" and settings.llm_base_url)
+            else "https://api.openai.com/v1"
+        )
+        try:
+            with httpx.Client(timeout=15.0) as client:
+                resp = client.post(
+                    f"{base_url}/embeddings",
+                    headers={"Authorization": f"Bearer {settings.embedding_api_key}"},
+                    json={"model": settings.embedding_model, "input": text[:8000]},
+                )
+                resp.raise_for_status()
+                return resp.json()["data"][0]["embedding"], "external_dense"
+        except Exception:
+            pass
+    return compute_local_embedding(text, settings.embedding_dim), "local_hash"
+
+
 async def embed_text(text: str) -> list[float]:
     settings = get_settings()
     if settings.embedding_provider in ("openai", "openai_compatible") and settings.embedding_api_key:
-        base_url = settings.llm_base_url or "https://api.openai.com/v1"
+        base_url = (
+            settings.llm_base_url.rstrip("/")
+            if (settings.embedding_provider == "openai_compatible" and settings.llm_base_url)
+            else "https://api.openai.com/v1"
+        )
         try:
             async with httpx.AsyncClient(timeout=15.0) as client:
                 resp = await client.post(
-                    f"{base_url.rstrip('/')}/embeddings",
+                    f"{base_url}/embeddings",
                     headers={"Authorization": f"Bearer {settings.embedding_api_key}"},
                     json={"model": settings.embedding_model, "input": text[:8000]},
                 )
@@ -74,8 +108,58 @@ async def embed_text(text: str) -> list[float]:
     return compute_local_embedding(text, settings.embedding_dim)
 
 
+def call_openai_compatible_sync(
+    *,
+    base_url: str,
+    api_key: str,
+    model: str,
+    user_prompt: str,
+    system_prompt: str = "",
+    temperature: float = 0.1,
+    timeout: float = 25.0,
+) -> dict[str, Any]:
+    """Synchronous OpenAI-compatible chat call (used by Groq live evaluations)."""
+    messages: list[dict[str, str]] = []
+    if system_prompt:
+        messages.append({"role": "system", "content": system_prompt})
+    messages.append({"role": "user", "content": user_prompt})
+    start = time.perf_counter()
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            resp = client.post(
+                f"{base_url.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={"model": model, "messages": messages, "temperature": temperature},
+            )
+            latency_ms = round(max(0.0, (time.perf_counter() - start) * 1000.0), 2)
+            resp.raise_for_status()
+            data = resp.json()
+            usage = data.get("usage") or {}
+            content = (data.get("choices") or [{}])[0].get("message", {}).get("content", "")
+            return {
+                "ok": True,
+                "content": str(content),
+                "input_tokens": int(usage.get("prompt_tokens") or 0),
+                "output_tokens": int(usage.get("completion_tokens") or 0),
+                "latency_ms": latency_ms,
+                "error_type": "",
+                "error_message": "",
+            }
+    except Exception as exc:
+        latency_ms = round(max(0.0, (time.perf_counter() - start) * 1000.0), 2)
+        return {
+            "ok": False,
+            "content": "",
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "latency_ms": latency_ms,
+            "error_type": type(exc).__name__,
+            "error_message": str(exc)[:300],
+        }
+
+
 async def synthesize_with_llm(system_prompt: str, user_prompt: str) -> str | None:
-    """Call configured provider-agnostic LLM endpoint (OpenAI-compatible / Anthropic / Gemini).
+    """Call configured provider-agnostic LLM endpoint (OpenAI-compatible / Groq / Anthropic / Gemini).
     Returns None when provider is 'none' or unconfigured so deterministic synthesis runs cleanly.
     """
     settings = get_settings()
@@ -83,11 +167,11 @@ async def synthesize_with_llm(system_prompt: str, user_prompt: str) -> str | Non
     if provider == "none" or not settings.llm_api_key:
         return None
     try:
-        if provider in ("openai", "litellm", "openai_compatible"):
-            base_url = settings.llm_base_url or "https://api.openai.com/v1"
+        if provider in ("openai", "groq", "litellm", "openai_compatible"):
+            base_url = settings.effective_llm_base_url
             async with httpx.AsyncClient(timeout=25.0) as client:
                 resp = await client.post(
-                    f"{base_url.rstrip('/')}/chat/completions",
+                    f"{base_url}/chat/completions",
                     headers={"Authorization": f"Bearer {settings.llm_api_key}"},
                     json={
                         "model": settings.llm_model,

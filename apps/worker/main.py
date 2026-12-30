@@ -38,7 +38,7 @@ def run_worker_cycle() -> dict[str, int]:
             anoms = detect_cost_anomalies(db, store, project.org_id, project.id)
             anomalies_detected += len(anoms)
             cutoff = now - timedelta(days=max(1, project.retention_days))
-            rows_pruned += store.delete_older_than(project.id, cutoff)
+            rows_pruned += store.delete_older_than(project.id, cutoff, org_id=project.org_id)
 
     return {
         "drained_jobs": drained,

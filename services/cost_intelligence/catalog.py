@@ -229,25 +229,43 @@ def estimate_event_cost(
     snap = get_active_price_snapshot(db, provider, model_id, at_time)
     if not snap:
         return 0.0, ""
-    billable_in = max(0, input_tokens - cached_tokens)
+    safe_in = max(0, input_tokens)
+    safe_cached = min(max(0, cached_tokens), safe_in)
+    billable_in = safe_in - safe_cached
     base_cost = (
         (billable_in / 1_000_000.0) * snap.input_per_1m_usd
-        + (cached_tokens / 1_000_000.0) * snap.cached_input_per_1m_usd
-        + (output_tokens / 1_000_000.0) * snap.output_per_1m_usd
+        + (safe_cached / 1_000_000.0) * snap.cached_input_per_1m_usd
+        + (max(0, output_tokens) / 1_000_000.0) * snap.output_per_1m_usd
     )
     # Include retry overhead multiplier when a single logical event records N retries.
     multiplier = 1.0 + max(0, retry_count)
     return round(base_cost * multiplier, 8), snap.id
 
 
-async def sync_litellm_cost_map(db: Session, url: str | None = None, max_models: int = 150) -> dict[str, Any]:
+async def sync_litellm_cost_map(db: Session, url: str | None = None, max_models: int = 500) -> dict[str, Any]:
     """Fetch LiteLLM's public model_cost_map JSON and record versioned price snapshots."""
-    target_url = url or get_settings().litellm_cost_map_url
+    target_url = (url or get_settings().litellm_cost_map_url).strip()
+    if not target_url.startswith("https://"):
+        raise ValueError("LiteLLM cost map URL must use https://")
     async with httpx.AsyncClient(timeout=15.0) as client:
         resp = await client.get(target_url)
         resp.raise_for_status()
         cost_map = resp.json()
 
+    allowed_providers = (
+        "openai",
+        "anthropic",
+        "google",
+        "vertex_ai",
+        "groq",
+        "mistral",
+        "bedrock",
+        "deepseek",
+        "xai",
+        "cohere",
+        "together_ai",
+        "fireworks_ai",
+    )
     now = datetime.now(UTC)
     updated = 0
     added = 0
@@ -259,7 +277,7 @@ async def sync_litellm_cost_map(db: Session, url: str | None = None, max_models:
         out_cost = meta.get("output_cost_per_token")
         if not provider or in_cost is None or out_cost is None:
             continue
-        if provider not in ("openai", "anthropic", "google", "vertex_ai", "groq", "mistral", "bedrock"):
+        if provider not in allowed_providers:
             continue
         if added + updated >= max_models:
             break
@@ -308,7 +326,12 @@ async def sync_litellm_cost_map(db: Session, url: str | None = None, max_models:
             .order_by(ModelPriceSnapshot.effective_from.desc())
             .limit(1)
         )
-        if latest and latest.input_per_1m_usd == in_1m and latest.output_per_1m_usd == out_1m:
+        if (
+            latest
+            and latest.input_per_1m_usd == in_1m
+            and latest.output_per_1m_usd == out_1m
+            and latest.cached_input_per_1m_usd == cached_1m
+        ):
             continue
         if latest:
             latest.effective_to = now

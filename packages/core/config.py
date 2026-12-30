@@ -4,8 +4,10 @@ import os
 from functools import lru_cache
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_INSECURE_JWT_DEFAULT = "dev-only-insecure-secret-change-via-SENTINEL_JWT_SECRET-in-production"
 
 
 class Settings(BaseSettings):
@@ -26,17 +28,22 @@ class Settings(BaseSettings):
     public_api_url: str = "http://localhost:8000"
 
     # Security & Auth
-    jwt_secret: str = Field(
-        default="dev-only-insecure-secret-change-via-SENTINEL_JWT_SECRET-in-production"
-    )
+    jwt_secret: str = Field(default=_INSECURE_JWT_DEFAULT)
     jwt_algorithm: str = "HS256"
-    access_token_expire_minutes: int = 60
+    access_token_expire_minutes: int = 30
     refresh_token_expire_days: int = 14
+    # Single Fernet key or comma-separated Fernet keys (newest first) for zero-downtime rotation.
     encryption_key: str = ""
 
     # Storage backends
     storage_mode: Literal["auto", "local", "production"] = "local"
     database_url: str = "sqlite:///./sentinel_local.db"
+    db_pool_size: int = 10
+    db_max_overflow: int = 20
+    db_pool_recycle_seconds: int = 1800
+    # None -> True in dev/staging/test, False in production (use Alembic migrations in prod).
+    auto_create_tables: bool | None = None
+    enable_pgvector: bool = True
     clickhouse_url: str = ""
     clickhouse_host: str = "localhost"
     clickhouse_port: int = 8123
@@ -55,9 +62,9 @@ class Settings(BaseSettings):
 
     # Sentinel's own AI layer (provider-agnostic)
     llm_provider: Literal[
-        "none", "openai", "anthropic", "gemini", "litellm", "openai_compatible"
+        "none", "openai", "anthropic", "gemini", "groq", "litellm", "openai_compatible"
     ] = "none"
-    llm_model: str = "gpt-4o-mini"
+    llm_model: str = "llama-3.3-70b-versatile"
     llm_api_key: str = ""
     llm_base_url: str = ""
     embedding_provider: Literal["none", "openai", "openai_compatible"] = "none"
@@ -67,12 +74,69 @@ class Settings(BaseSettings):
 
     # Optional external integrations (unprefixed env names read via property)
     @property
+    def should_auto_create_tables(self) -> bool:
+        if self.auto_create_tables is not None:
+            return self.auto_create_tables
+        return self.env != "production"
+
+    @property
+    def encryption_keys(self) -> list[str]:
+        return [k.strip() for k in self.encryption_key.split(",") if k.strip()]
+
+    def validate_production_config(self) -> None:
+        """Fail fast when running in production with unsafe or development-only settings."""
+        if self.env != "production":
+            return
+        errors: list[str] = []
+        if (
+            not self.jwt_secret
+            or self.jwt_secret == _INSECURE_JWT_DEFAULT
+            or self.jwt_secret.startswith("change-me")
+            or len(self.jwt_secret) < 32
+        ):
+            errors.append(
+                "SENTINEL_JWT_SECRET must be set to a unique random secret of at least 32 characters."
+            )
+        if not self.encryption_keys:
+            errors.append(
+                "SENTINEL_ENCRYPTION_KEY must be set to a dedicated Fernet key (decoupled from JWT secret)."
+            )
+        if self.storage_mode == "local":
+            errors.append("SENTINEL_STORAGE_MODE cannot be 'local' in production (use 'production' or 'auto').")
+        if self.database_url.startswith("sqlite"):
+            errors.append("SENTINEL_DATABASE_URL cannot use SQLite in production (configure PostgreSQL).")
+        origins = self.cors_origin_list
+        if not origins or any(o == "*" for o in origins):
+            errors.append("SENTINEL_CORS_ORIGINS must list explicit trusted origins (no wildcard '*').")
+        elif all(("localhost" in o or "127.0.0.1" in o) for o in origins):
+            errors.append("SENTINEL_CORS_ORIGINS contains only localhost origins in production.")
+        if errors:
+            raise ValueError("Unsafe production configuration:\n- " + "\n- ".join(errors))
+
+    @model_validator(mode="after")
+    def _enforce_production_safety(self) -> Settings:
+        self.validate_production_config()
+        return self
+
+    @property
+    def effective_llm_base_url(self) -> str:
+        if self.llm_base_url:
+            return self.llm_base_url.rstrip("/")
+        if self.llm_provider == "groq":
+            return "https://api.groq.com/openai/v1"
+        return "https://api.openai.com/v1"
+
+    @property
     def cors_origin_list(self) -> list[str]:
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
     @property
     def github_app_id(self) -> str:
         return os.getenv("GITHUB_APP_ID", "")
+
+    @property
+    def github_app_private_key(self) -> str:
+        return os.getenv("GITHUB_APP_PRIVATE_KEY", "")
 
     @property
     def github_webhook_secret(self) -> str:
@@ -97,6 +161,10 @@ class Settings(BaseSettings):
     @property
     def vercel_webhook_secret(self) -> str:
         return os.getenv("VERCEL_WEBHOOK_SECRET", "")
+
+    @property
+    def sentry_auth_token(self) -> str:
+        return os.getenv("SENTRY_AUTH_TOKEN", "")
 
     @property
     def sentry_webhook_secret(self) -> str:

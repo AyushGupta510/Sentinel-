@@ -10,6 +10,7 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 from packages.core.config import get_settings
 from packages.core.logging import get_logger
@@ -34,7 +35,10 @@ def _to_iso(value: datetime | str | None) -> str:
     if value is None:
         return datetime.now(UTC).isoformat()
     if isinstance(value, str):
-        return value
+        try:
+            return _parse_dt(value).isoformat()
+        except ValueError:
+            return value
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
     return value.astimezone(UTC).isoformat()
@@ -139,7 +143,14 @@ class AnalyticsStore(ABC):
     ) -> list[dict[str, Any]]: ...
 
     @abstractmethod
-    def delete_older_than(self, project_id: str, cutoff: datetime) -> int: ...
+    def delete_older_than(
+        self,
+        project_id: str,
+        cutoff: datetime,
+        *,
+        org_id: str | None = None,
+        force: bool = False,
+    ) -> int: ...
 
     @abstractmethod
     def healthcheck(self) -> bool: ...
@@ -157,6 +168,9 @@ class LocalAnalyticsStore(AnalyticsStore):
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
+        if self.db_path != ":memory:":
+            self._conn.execute("PRAGMA journal_mode=WAL")
+            self._conn.execute("PRAGMA busy_timeout=5000")
         self._init_schema()
 
     def _init_schema(self) -> None:
@@ -654,7 +668,14 @@ class LocalAnalyticsStore(AnalyticsStore):
             result.append(g)
         return sorted(result, key=lambda x: x["estimated_cost_usd"], reverse=True)
 
-    def delete_older_than(self, project_id: str, cutoff: datetime) -> int:
+    def delete_older_than(
+        self,
+        project_id: str,
+        cutoff: datetime,
+        *,
+        org_id: str | None = None,
+        force: bool = False,
+    ) -> int:
         cutoff_iso = _to_iso(cutoff)
         deleted = 0
         with self._lock, self._conn:
@@ -664,10 +685,16 @@ class LocalAnalyticsStore(AnalyticsStore):
                 ("app_metrics", "timestamp"),
                 ("app_logs", "timestamp"),
             ):
-                cur = self._conn.execute(
-                    f"DELETE FROM {table} WHERE project_id = ? AND {ts_col} < ?",
-                    (project_id, cutoff_iso),
-                )
+                if org_id:
+                    cur = self._conn.execute(
+                        f"DELETE FROM {table} WHERE org_id = ? AND project_id = ? AND {ts_col} < ?",
+                        (org_id, project_id, cutoff_iso),
+                    )
+                else:
+                    cur = self._conn.execute(
+                        f"DELETE FROM {table} WHERE project_id = ? AND {ts_col} < ?",
+                        (project_id, cutoff_iso),
+                    )
                 deleted += cur.rowcount
         return deleted
 
@@ -689,12 +716,29 @@ class ClickHouseAnalyticsStore(AnalyticsStore):
         import clickhouse_connect  # type: ignore[import-not-found]
 
         settings = get_settings()
+        if settings.clickhouse_url:
+            parsed = urlparse(settings.clickhouse_url)
+            secure = parsed.scheme == "https"
+            host = parsed.hostname or settings.clickhouse_host
+            port = parsed.port or (8443 if secure else settings.clickhouse_port)
+            username = unquote(parsed.username) if parsed.username is not None else settings.clickhouse_user
+            password = unquote(parsed.password) if parsed.password is not None else settings.clickhouse_password
+            database = parsed.path.lstrip("/") or settings.clickhouse_database
+        else:
+            secure = False
+            host = settings.clickhouse_host
+            port = settings.clickhouse_port
+            username = settings.clickhouse_user
+            password = settings.clickhouse_password
+            database = settings.clickhouse_database
+
         self._client = clickhouse_connect.get_client(
-            host=settings.clickhouse_host,
-            port=settings.clickhouse_port,
-            username=settings.clickhouse_user,
-            password=settings.clickhouse_password,
-            database=settings.clickhouse_database,
+            host=host,
+            port=port,
+            username=username,
+            password=password,
+            database=database,
+            secure=secure,
         )
 
     def insert_events(self, events: list[dict[str, Any]]) -> int:
@@ -1009,8 +1053,23 @@ class ClickHouseAnalyticsStore(AnalyticsStore):
             })
         return out
 
-    def delete_older_than(self, project_id: str, cutoff: datetime) -> int:
-        params = {"project_id": project_id, "cutoff": cutoff}
+    def delete_older_than(
+        self,
+        project_id: str,
+        cutoff: datetime,
+        *,
+        org_id: str | None = None,
+        force: bool = False,
+    ) -> int:
+        # ClickHouse tables enforce retention via TTL rules (migrations/clickhouse/001_init.sql).
+        # Avoid firing heavy ALTER TABLE ... DELETE mutations from the 15s worker loop unless forced.
+        if not force:
+            return 0
+        params: dict[str, Any] = {"project_id": project_id, "cutoff": cutoff}
+        org_clause = ""
+        if org_id:
+            org_clause = "org_id = {org_id:String} AND "
+            params["org_id"] = org_id
         for table, ts_col in (
             ("telemetry_events", "timestamp"),
             ("otel_spans", "start_time"),
@@ -1018,7 +1077,7 @@ class ClickHouseAnalyticsStore(AnalyticsStore):
             ("app_logs", "timestamp"),
         ):
             self._client.command(
-                f"ALTER TABLE {table} DELETE WHERE project_id = {{project_id:String}} AND {ts_col} < {{cutoff:DateTime64(3)}}",
+                f"ALTER TABLE {table} DELETE WHERE {org_clause}project_id = {{project_id:String}} AND {ts_col} < {{cutoff:DateTime64(3)}}",
                 parameters=params,
             )
         return 0

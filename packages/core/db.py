@@ -8,18 +8,32 @@ from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from packages.core.config import get_settings
+from packages.core.logging import get_logger
 from packages.core.models import Base
+
+logger = get_logger(__name__)
 
 _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 
 
 def build_engine(database_url: str | None = None) -> Engine:
-    url = database_url or get_settings().database_url
+    settings = get_settings()
+    url = database_url or settings.database_url
     connect_args: dict = {}
+    engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
     if url.startswith("sqlite"):
         connect_args = {"check_same_thread": False}
-    engine = create_engine(url, connect_args=connect_args, pool_pre_ping=True, future=True)
+    else:
+        connect_args = {"connect_timeout": 10}
+        engine_kwargs.update(
+            {
+                "pool_size": settings.db_pool_size,
+                "max_overflow": settings.db_max_overflow,
+                "pool_recycle": settings.db_pool_recycle_seconds,
+            }
+        )
+    engine = create_engine(url, connect_args=connect_args, **engine_kwargs)
 
     if url.startswith("sqlite"):
         @event.listens_for(engine, "connect")
@@ -94,10 +108,18 @@ def _ensure_additive_columns(engine: Engine) -> None:
 
 
 def init_db() -> None:
+    settings = get_settings()
     engine = get_engine()
-    if engine.dialect.name == "postgresql":
+    if engine.dialect.name == "postgresql" and settings.enable_pgvector:
         with engine.begin() as conn:
             conn.execute(text("CREATE EXTENSION IF NOT EXISTS vector"))
+    if not settings.should_auto_create_tables:
+        logger.info(
+            "db_auto_create_skipped",
+            env=settings.env,
+            hint="Run Alembic migrations (`alembic -c migrations/postgres/alembic.ini upgrade head`) before starting API.",
+        )
+        return
     Base.metadata.create_all(bind=engine)
     _ensure_additive_columns(engine)
 

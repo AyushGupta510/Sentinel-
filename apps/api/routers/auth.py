@@ -18,6 +18,7 @@ from packages.core.security import (
     decode_token,
     hash_api_key,
     hash_password,
+    needs_password_rehash,
     verify_password,
 )
 
@@ -100,6 +101,9 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
     user = db.scalar(select(User).where(User.email == email))
     if not user or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid email or password")
+
+    if needs_password_rehash(user.password_hash):
+        user.password_hash = hash_password(payload.password)
 
     access_token = create_access_token(user.id, user.email)
     refresh_token, exp = create_refresh_token(user.id, user.email)

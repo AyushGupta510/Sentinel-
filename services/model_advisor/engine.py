@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import math
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -9,6 +11,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from packages.core.analytics import AnalyticsStore
+from packages.core.config import get_settings
 from packages.core.models import (
     EvalCase,
     EvalDataset,
@@ -20,6 +23,7 @@ from packages.core.models import (
     WorkloadProfile,
 )
 from services.cost_intelligence.catalog import get_active_price_snapshot
+from services.investigator.llm import call_openai_compatible_sync
 
 # Task-specific capability affinity & weighting used by the deterministic scoring service.
 _TASK_WEIGHTS: dict[str, dict[str, float]] = {
@@ -60,16 +64,17 @@ def _measure_observed_model_stats(
     org_id: str,
     project_id: str,
     hours: int = 168,
-) -> dict[str, dict[str, float]]:
-    """Aggregate real observed latency & reliability per model from project telemetry."""
+) -> dict[tuple[str, str], dict[str, float]]:
+    """Aggregate real observed latency & reliability per (provider, model) from project telemetry."""
     since = datetime.now(UTC) - timedelta(hours=hours)
     events = store.query_events(org_id, project_id, since=since, limit=10000)
-    grouped: dict[str, list[dict[str, Any]]] = {}
+    grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
     for ev in events:
-        grouped.setdefault(ev["model"], []).append(ev)
+        key = (str(ev.get("provider") or "unknown").lower(), str(ev.get("model") or "unknown"))
+        grouped.setdefault(key, []).append(ev)
 
-    stats: dict[str, dict[str, float]] = {}
-    for model_id, items in grouped.items():
+    stats: dict[tuple[str, str], dict[str, float]] = {}
+    for key, items in grouped.items():
         if len(items) < 3:
             continue
         lats = sorted(float(i["latency_ms"]) for i in items)
@@ -77,7 +82,7 @@ def _measure_observed_model_stats(
         retries = sum(int(i["retry_count"]) for i in items)
         p50 = lats[len(lats) // 2]
         p95 = lats[min(len(lats) - 1, math.floor(len(lats) * 0.95))]
-        stats[model_id] = {
+        stats[key] = {
             "latency_p50_ms": p50,
             "latency_p95_ms": p95,
             "reliability_rate": max(0.0, 1.0 - (errs / len(items))),
@@ -89,6 +94,81 @@ def _measure_observed_model_stats(
     return stats
 
 
+def _score_live_case(case: EvalCase, output: str) -> bool:
+    """Deterministic grading for a live LLM evaluation response."""
+    text = (output or "").strip()
+    if not text:
+        return False
+    expected_keys = list(case.expected_json_keys or [])
+    if expected_keys:
+        try:
+            # Allow JSON wrapped in markdown fences.
+            cleaned = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE | re.DOTALL).strip()
+            parsed = json.loads(cleaned)
+            if not isinstance(parsed, dict):
+                return False
+            if not all(k in parsed for k in expected_keys):
+                return False
+        except (ValueError, TypeError):
+            return False
+    expected = (case.expected_output or "").strip().lower()
+    if expected:
+        if expected in text.lower():
+            return True
+        exp_tokens = {t for t in re.findall(r"[a-z0-9]+", expected) if len(t) > 2}
+        if not exp_tokens:
+            return False
+        out_tokens = set(re.findall(r"[a-z0-9]+", text.lower()))
+        return (len(exp_tokens & out_tokens) / len(exp_tokens)) >= 0.5
+    return True
+
+
+def _run_live_groq_eval(
+    model_id: str,
+    cases: list[EvalCase],
+    *,
+    base_url: str,
+    api_key: str,
+    max_live_cases: int = 10,
+) -> dict[str, Any] | None:
+    """Execute real EvalCase prompts against Groq's OpenAI-compatible endpoint."""
+    sample = cases[:max_live_cases]
+    if not sample or not api_key:
+        return None
+    latencies: list[float] = []
+    passed = 0
+    errors = 0
+    total_in = 0
+    total_out = 0
+    for case in sample:
+        res = call_openai_compatible_sync(
+            base_url=base_url,
+            api_key=api_key,
+            model=model_id,
+            user_prompt=case.prompt_input,
+            system_prompt=case.rubric or "Respond concisely and accurately to the task.",
+        )
+        latencies.append(float(res["latency_ms"]))
+        total_in += int(res["input_tokens"])
+        total_out += int(res["output_tokens"])
+        if not res["ok"]:
+            errors += 1
+        elif _score_live_case(case, res["content"]):
+            passed += 1
+    total = len(sample)
+    lats_sorted = sorted(latencies)
+    return {
+        "tasks_evaluated": total,
+        "tasks_passed": passed,
+        "quality_score": round(passed / total, 4),
+        "reliability_rate": round(max(0.0, 1.0 - (errors / total)), 4),
+        "latency_p50_ms": round(lats_sorted[len(lats_sorted) // 2], 1),
+        "latency_p95_ms": round(lats_sorted[min(len(lats_sorted) - 1, math.floor(len(lats_sorted) * 0.95))], 1),
+        "input_tokens": total_in,
+        "output_tokens": total_out,
+    }
+
+
 def run_model_evaluation(
     db: Session,
     store: AnalyticsStore,
@@ -97,7 +177,15 @@ def run_model_evaluation(
     profile: WorkloadProfile,
     dataset: EvalDataset | None = None,
 ) -> EvalRun:
-    """Execute the documented Model Recommendation workflow end-to-end."""
+    """Execute the documented Model Recommendation workflow end-to-end.
+
+    When SENTINEL_LLM_PROVIDER=groq with a valid API key and an EvalDataset has cases,
+    Groq candidate models are evaluated LIVE against the dataset (up to 10 cases per run).
+    All other candidates are honestly labeled as catalog_estimate / simulated.
+    """
+    settings = get_settings()
+    live_groq_enabled = settings.llm_provider == "groq" and bool(settings.llm_api_key)
+
     # Step 1-3: Read project observed stats alongside workload profile.
     observed = _measure_observed_model_stats(store, org_id, project_id)
     cases: list[EvalCase] = list(dataset.cases) if dataset else []
@@ -106,10 +194,11 @@ def run_model_evaluation(
     # Derive token estimates from real traffic if available, otherwise workload profile.
     in_tok = profile.avg_input_tokens
     out_tok = profile.avg_output_tokens
-    if profile.current_model and profile.current_model in observed:
-        obs_cur = observed[profile.current_model]
-        in_tok = max(50, int(obs_cur["avg_input_tokens"] or in_tok))
-        out_tok = max(20, int(obs_cur["avg_output_tokens"] or out_tok))
+    if profile.current_model:
+        obs_cur = next((v for (_prov, mid), v in observed.items() if mid == profile.current_model), None)
+        if obs_cur:
+            in_tok = max(50, int(obs_cur["avg_input_tokens"] or in_tok))
+            out_tok = max(20, int(obs_cur["avg_output_tokens"] or out_tok))
 
     # Step 4: Find candidate models.
     candidates = list(db.scalars(select(ModelCatalogEntry).where(ModelCatalogEntry.active.is_(True))).all())
@@ -121,7 +210,7 @@ def run_model_evaluation(
         dataset_id=dataset.id if dataset else None,
         status="running",
         candidate_count=len(candidates),
-        evaluation_mode="hybrid_observed_profile" if observed else "profile_simulated",
+        evaluation_mode="profile_simulated",
     )
     db.add(eval_run)
     db.flush()
@@ -129,6 +218,7 @@ def run_model_evaluation(
     req_caps = set(profile.required_capabilities or [])
     allowed_regions = set(profile.allowed_regions or ["global"])
     raw_results: list[dict[str, Any]] = []
+    live_count = 0
 
     for model in candidates:
         # Step 5: Filter by capabilities, region & constraints.
@@ -142,28 +232,56 @@ def run_model_evaluation(
         in_price = snap.input_per_1m_usd if snap else 1.0
         out_price = snap.output_per_1m_usd if snap else 3.0
 
-        # Step 7-8: Measure quality, latency, failure rate & cost (using observed traffic when present).
-        obs = observed.get(model.model_id)
-        p50 = obs["latency_p50_ms"] if obs else model.baseline_latency_ms
-        p95 = obs["latency_p95_ms"] if obs else round(model.baseline_latency_ms * 1.45, 1)
-        reliability = obs["reliability_rate"] if obs else model.baseline_reliability
-        retry_ratio = obs["retry_ratio"] if obs else max(0.0, 1.0 - reliability)
+        # Step 7-8: Run live eval for Groq when configured with dataset cases; otherwise observed/catalog estimate.
+        live_res = None
+        if live_groq_enabled and model.provider.lower() == "groq" and cases:
+            live_res = _run_live_groq_eval(
+                model.model_id,
+                cases,
+                base_url=settings.effective_llm_base_url,
+                api_key=settings.llm_api_key,
+            )
 
-        # Task affinity adjustment derived deterministically from model capabilities & catalog baseline.
-        task_bonus = 0.02 if (profile.task_type == "coding" and "coding" in model_caps) else 0.0
-        if profile.task_type == "agentic" and "tool_calling" in model_caps:
-            task_bonus += 0.02
-        if profile.task_type == "rag_qa" and model.context_window >= 128000:
-            task_bonus += 0.015
-        case_factor = _deterministic_jitter(f"{profile.id}:{model.model_id}:{len(cases)}", 0.025)
-        quality = round(min(0.99, max(0.40, model.baseline_quality_score + task_bonus + case_factor)), 4)
+        obs = observed.get((model.provider.lower(), model.model_id))
+        if live_res is not None:
+            live_count += 1
+            p50 = live_res["latency_p50_ms"]
+            p95 = live_res["latency_p95_ms"]
+            reliability = live_res["reliability_rate"]
+            retry_ratio = max(0.0, 1.0 - reliability)
+            quality = live_res["quality_score"]
+            cand_tasks_total = live_res["tasks_evaluated"]
+            tasks_passed = live_res["tasks_passed"]
+            base_cost = (live_res["input_tokens"] / 1_000_000.0) * in_price + (
+                live_res["output_tokens"] / 1_000_000.0
+            ) * out_price
+            quality_source = "live_eval"
+            latency_source = "live_eval"
+            is_simulated = False
+        else:
+            p50 = obs["latency_p50_ms"] if obs else model.baseline_latency_ms
+            p95 = obs["latency_p95_ms"] if obs else round(model.baseline_latency_ms * 1.45, 1)
+            reliability = obs["reliability_rate"] if obs else model.baseline_reliability
+            retry_ratio = obs["retry_ratio"] if obs else max(0.0, 1.0 - reliability)
 
-        # Compute tasks passing quality threshold & reliability.
-        pass_prob = min(1.0, max(0.0, quality * reliability))
-        tasks_passed = max(0, min(tasks_total, round(tasks_total * pass_prob)))
+            task_bonus = 0.02 if (profile.task_type == "coding" and "coding" in model_caps) else 0.0
+            if profile.task_type == "agentic" and "tool_calling" in model_caps:
+                task_bonus += 0.02
+            if profile.task_type == "rag_qa" and model.context_window >= 128000:
+                task_bonus += 0.015
+            case_factor = _deterministic_jitter(f"{profile.id}:{model.model_id}:{len(cases)}", 0.025)
+            quality = round(min(0.99, max(0.40, model.baseline_quality_score + task_bonus + case_factor)), 4)
 
-        per_call_cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
-        base_cost = per_call_cost * tasks_total
+            cand_tasks_total = tasks_total
+            pass_prob = min(1.0, max(0.0, quality * reliability))
+            tasks_passed = max(0, min(cand_tasks_total, round(cand_tasks_total * pass_prob)))
+
+            per_call_cost = (in_tok / 1_000_000.0) * in_price + (out_tok / 1_000_000.0) * out_price
+            base_cost = per_call_cost * cand_tasks_total
+            quality_source = "catalog_estimate"
+            latency_source = "observed" if obs else "catalog_baseline"
+            is_simulated = True
+
         retry_cost = base_cost * retry_ratio
         total_cost = round(base_cost + retry_cost, 6)
         cpst = compute_cost_per_successful_task(total_cost, tasks_passed)
@@ -187,15 +305,27 @@ def run_model_evaluation(
                 "latency_p95_ms": round(p95, 1),
                 "reliability_rate": round(reliability, 4),
                 "failure_rate": round(1.0 - reliability, 4),
-                "tasks_evaluated": tasks_total,
+                "tasks_evaluated": cand_tasks_total,
                 "tasks_passed": tasks_passed,
                 "total_cost_usd": total_cost,
                 "retry_cost_usd": round(retry_cost, 6),
                 "cost_per_successful_task": cpst,
                 "passed_constraints": len(disq_reasons) == 0,
-                "disqualification_reason": "; ".join(disq_reasons),
+                "disqualification_reason": "; ".join(disq_reasons)[:255],
+                "quality_source": quality_source,
+                "latency_source": latency_source,
+                "is_simulated": is_simulated,
             }
         )
+
+    if live_count == len(raw_results) and live_count > 0:
+        eval_run.evaluation_mode = "live_llm"
+    elif live_count > 0:
+        eval_run.evaluation_mode = "hybrid_live_and_catalog"
+    elif observed:
+        eval_run.evaluation_mode = "hybrid_observed_profile"
+    else:
+        eval_run.evaluation_mode = "profile_simulated"
 
     # Step 9: Deterministic multi-objective ranking.
     weights = _PRIORITY_OVERRIDES.get(profile.budget_priority) or _TASK_WEIGHTS.get(
@@ -207,7 +337,13 @@ def run_model_evaluation(
     max_lat = max((r["latency_p95_ms"] for r in raw_results), default=1000.0) or 1000.0
 
     persisted_results: list[EvalResult] = []
+    source_meta_by_key: dict[tuple[str, str], dict[str, Any]] = {}
     for r in raw_results:
+        source_meta_by_key[(r["model"].provider, r["model"].model_id)] = {
+            "quality_source": r["quality_source"],
+            "latency_source": r["latency_source"],
+            "is_simulated": r["is_simulated"],
+        }
         cpst = r["cost_per_successful_task"]
         if cpst is None or max_cpst == min_cpst:
             cost_norm = 0.5
@@ -302,6 +438,10 @@ def run_model_evaluation(
                     "composite_score": er.composite_score,
                     "passed_constraints": er.passed_constraints,
                     "price_snapshot_id": er.price_snapshot_id,
+                    **source_meta_by_key.get(
+                        (er.provider, er.model_id),
+                        {"quality_source": "catalog_estimate", "latency_source": "catalog_baseline", "is_simulated": True},
+                    ),
                 },
                 status="proposed",
             )
@@ -343,16 +483,26 @@ def compare_staging_against_baseline(
 
     ev = recommendation.evidence or {}
     # If staging traffic exists, compare measured values; otherwise show projected delta vs baseline.
-    if stag["request_count"] > 0:
+    if base["request_count"] == 0:
+        deltas: dict[str, float] | None = None
+        if stag["request_count"] > 0:
+            comparison_mode = "measured_staging_no_baseline"
+        else:
+            comparison_mode = "eval_projected_no_baseline"
+    elif stag["request_count"] > 0:
         comparison_mode = "measured_staging"
-        lat_delta = round(stag["latency_p95_ms"] - base["latency_p95_ms"], 2)
-        err_delta = round(stag["error_rate"] - base["error_rate"], 4)
-        cost_delta = round(stag["cost_per_successful_op_usd"] - base["cost_per_successful_op_usd"], 6)
+        deltas = {
+            "latency_p95_ms": round(stag["latency_p95_ms"] - base["latency_p95_ms"], 2),
+            "error_rate": round(stag["error_rate"] - base["error_rate"], 4),
+            "cost_per_successful_op_usd": round(stag["cost_per_successful_op_usd"] - base["cost_per_successful_op_usd"], 6),
+        }
     else:
         comparison_mode = "eval_projected_vs_production"
-        lat_delta = round(float(ev.get("latency_p95_ms", 0)) - base["latency_p95_ms"], 2)
-        err_delta = round((1.0 - float(ev.get("reliability_rate", 1.0))) - base["error_rate"], 4)
-        cost_delta = round(float(ev.get("cost_per_successful_task") or 0.0) - base["cost_per_successful_op_usd"], 6)
+        deltas = {
+            "latency_p95_ms": round(float(ev.get("latency_p95_ms", 0)) - base["latency_p95_ms"], 2),
+            "error_rate": round((1.0 - float(ev.get("reliability_rate", 1.0))) - base["error_rate"], 4),
+            "cost_per_successful_op_usd": round(float(ev.get("cost_per_successful_task") or 0.0) - base["cost_per_successful_op_usd"], 6),
+        }
 
     result = {
         "mode": comparison_mode,
@@ -361,11 +511,7 @@ def compare_staging_against_baseline(
         "baseline": base,
         "staging": stag,
         "candidate_evidence": ev,
-        "deltas": {
-            "latency_p95_ms": lat_delta,
-            "error_rate": err_delta,
-            "cost_per_successful_op_usd": cost_delta,
-        },
+        "deltas": deltas,
         "compared_at": datetime.now(UTC).isoformat(),
     }
     recommendation.staging_comparison = result

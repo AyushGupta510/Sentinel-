@@ -10,7 +10,7 @@ from typing import Any
 import jwt
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerifyMismatchError
-from cryptography.fernet import Fernet, InvalidToken
+from cryptography.fernet import Fernet, InvalidToken, MultiFernet
 
 from packages.core.config import get_settings
 
@@ -28,11 +28,25 @@ def verify_password(password: str, password_hash: str) -> bool:
         return False
 
 
-def _get_fernet() -> Fernet:
+def needs_password_rehash(password_hash: str) -> bool:
+    """Return True if an existing Argon2 hash should be upgraded to current parameters."""
+    try:
+        return _hasher.check_needs_rehash(password_hash)
+    except InvalidHashError:
+        return False
+
+
+def _get_fernet() -> Fernet | MultiFernet:
     settings = get_settings()
-    if settings.encryption_key:
-        return Fernet(settings.encryption_key.encode("utf-8"))
-    # Derive a deterministic dev-only Fernet key from jwt_secret when none provided.
+    keys = settings.encryption_keys
+    if keys:
+        fernets = [Fernet(k.encode("utf-8")) for k in keys]
+        return fernets[0] if len(fernets) == 1 else MultiFernet(fernets)
+    if settings.env == "production":
+        raise RuntimeError(
+            "SENTINEL_ENCRYPTION_KEY is required in production and must not be derived from JWT secret."
+        )
+    # Derive a deterministic dev-only Fernet key from jwt_secret when none provided outside production.
     digest = hashlib.sha256(f"sentinel-fernet:{settings.jwt_secret}".encode()).digest()
     return Fernet(base64.urlsafe_b64encode(digest))
 

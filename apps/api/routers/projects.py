@@ -245,7 +245,7 @@ def create_api_key(
         name=payload.name,
         key_prefix=prefix,
         key_hash=key_hash,
-        encrypted_key=encrypt_secret(raw_key),
+        encrypted_key="",
         scopes=payload.scopes,
     )
     db.add(rec)
@@ -285,7 +285,7 @@ def rotate_api_key(
         name=old.name,
         key_prefix=prefix,
         key_hash=key_hash,
-        encrypted_key=encrypt_secret(raw_key),
+        encrypted_key="",
         scopes=old.scopes,
     )
     db.add(new_rec)

@@ -74,19 +74,38 @@ def detect_cost_anomalies(
     window_hours: int = 1,
     spike_pct_threshold: float = 50.0,
     min_baseline_usd: float = 0.001,
+    cooldown_minutes: int = 60,
 ) -> list[CostAnomaly]:
-    """Compare current window cost vs previous baseline window across total, feature, model, and retries."""
+    """Compare current window cost vs previous baseline window across total, provider, feature, model, and retries.
+
+    Enforces a cooldown window per (dimension, dimension_value) so polling workers do not
+    emit duplicate CostAnomaly rows during the same ongoing spike.
+    """
     now = datetime.now(UTC)
     current_start = now - timedelta(hours=window_hours)
     baseline_start = current_start - timedelta(hours=window_hours)
+    cooldown_cutoff = now - timedelta(minutes=max(1, cooldown_minutes))
 
     curr = store.summarize_window(org_id, project_id, environment, since=current_start, until=now)
     base = store.summarize_window(org_id, project_id, environment, since=baseline_start, until=current_start)
+
+    recent_keys = set(
+        db.execute(
+            select(CostAnomaly.dimension, CostAnomaly.dimension_value).where(
+                CostAnomaly.org_id == org_id,
+                CostAnomaly.project_id == project_id,
+                CostAnomaly.environment == environment,
+                CostAnomaly.detected_at >= cooldown_cutoff,
+            )
+        ).all()
+    )
 
     detected: list[CostAnomaly] = []
 
     def _maybe_record(dimension: str, dim_val: str, base_cost: float, curr_cost: float, note: str) -> None:
         if curr_cost <= 0:
+            return
+        if (dimension, dim_val) in recent_keys:
             return
         if base_cost < min_baseline_usd:
             if curr_cost < min_baseline_usd * 5:
@@ -107,15 +126,26 @@ def detect_cost_anomalies(
                 explanation=note,
             )
             db.add(anomaly)
+            recent_keys.add((dimension, dim_val))
             detected.append(anomaly)
 
+    if base["estimated_cost_usd"] < min_baseline_usd:
+        total_note = (
+            f"New estimated spend detected (${curr['estimated_cost_usd']:.4f} over last {window_hours}h "
+            f"with no significant prior baseline: ${base['estimated_cost_usd']:.4f})."
+        )
+    else:
+        pct = round(((curr["estimated_cost_usd"] - base["estimated_cost_usd"]) / base["estimated_cost_usd"]) * 100, 1)
+        total_note = (
+            f"Estimated spend increased by {pct}% "
+            f"(${base['estimated_cost_usd']:.4f} → ${curr['estimated_cost_usd']:.4f}) compared with previous {window_hours}h window."
+        )
     _maybe_record(
         "total",
         environment,
         base["estimated_cost_usd"],
         curr["estimated_cost_usd"],
-        f"Estimated spend increased by {round(((curr['estimated_cost_usd'] - max(base['estimated_cost_usd'], 1e-6)) / max(base['estimated_cost_usd'], 1e-6)) * 100, 1)}% "
-        f"(${base['estimated_cost_usd']:.4f} → ${curr['estimated_cost_usd']:.4f}) compared with previous {window_hours}h window.",
+        total_note,
     )
     _maybe_record(
         "retries",
@@ -125,7 +155,7 @@ def detect_cost_anomalies(
         f"Retry overhead cost spiked from ${base['retry_cost_usd']:.4f} to ${curr['retry_cost_usd']:.4f} ({curr['retry_count']} retries).",
     )
 
-    for dim in ("feature", "model"):
+    for dim in ("provider", "feature", "model"):
         base_map = {
             r["key"]: r["estimated_cost_usd"]
             for r in store.cost_breakdown(org_id, project_id, environment, since=baseline_start, until=current_start, group_by=dim)

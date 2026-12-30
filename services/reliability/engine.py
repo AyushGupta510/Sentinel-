@@ -93,13 +93,20 @@ def ensure_default_alert_rules(db: Session, org_id: str, project_id: str) -> lis
     return defaults
 
 
-def compute_health_status(summary: dict[str, Any], open_incidents: list[Incident]) -> str:
+def compute_health_status(
+    summary: dict[str, Any],
+    open_incidents: list[Incident],
+    min_requests: int = 5,
+) -> str:
     if any(i.severity == "critical" and i.status in ("open", "investigating", "awaiting_approval") for i in open_incidents):
         return "critical"
     if any(i.status in ("open", "investigating", "awaiting_approval") for i in open_incidents):
         return "warning"
-    if summary.get("request_count", 0) == 0:
+    req_count = int(summary.get("request_count", 0))
+    if req_count == 0:
         return "idle"
+    if req_count < min_requests:
+        return "healthy"
     if summary.get("error_rate", 0.0) >= 0.05 or summary.get("timeout_rate", 0.0) >= 0.05:
         return "critical"
     if summary.get("error_rate", 0.0) >= 0.02 or summary.get("latency_p95_ms", 0.0) >= 2000:
@@ -126,7 +133,11 @@ def evaluate_alert_rules(
         ).all()
     )
     created: list[Incident] = []
+    dirty = False
     for rule in rules:
+        cmp_fn = _OPS.get(rule.operator)
+        if cmp_fn is None:
+            continue
         window_start = ts - timedelta(seconds=rule.window_seconds)
         baseline_start = window_start - timedelta(seconds=rule.window_seconds)
         summary = store.summarize_window(org_id, project_id, rule.environment, since=window_start, until=ts)
@@ -135,7 +146,6 @@ def evaluate_alert_rules(
 
         metric_key = _METRIC_MAP.get(rule.metric, rule.metric)
         observed = float(summary.get(metric_key, 0.0))
-        cmp_fn = _OPS.get(rule.operator, operator.gt)
         if not cmp_fn(observed, rule.threshold):
             continue
 
@@ -151,7 +161,9 @@ def evaluate_alert_rules(
             )
         )
         if existing:
-            existing.observed_value = observed
+            if existing.observed_value != observed:
+                existing.observed_value = observed
+                dirty = True
             continue
 
         baseline = store.summarize_window(org_id, project_id, rule.environment, since=baseline_start, until=window_start)
@@ -193,7 +205,8 @@ def evaluate_alert_rules(
         db.add(incident)
         db.flush()
         created.append(incident)
+        dirty = True
 
-    if created:
+    if dirty:
         db.commit()
     return created

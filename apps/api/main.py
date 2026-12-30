@@ -13,7 +13,12 @@ from apps.api.routers import auth, ingest, observability, projects, webhooks_des
 from packages.core.analytics import get_analytics_store
 from packages.core.config import get_settings
 from packages.core.db import db_session, init_db
-from packages.core.logging import configure_logging, get_logger
+from packages.core.logging import (
+    bind_log_context,
+    clear_log_context,
+    configure_logging,
+    get_logger,
+)
 from packages.core.queue import get_runtime_bus
 from services.cost_intelligence.catalog import seed_model_catalog
 
@@ -71,10 +76,14 @@ def create_app() -> FastAPI:
     @app.middleware("http")
     async def observability_middleware(request: Request, call_next):
         req_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
-        start = time.perf_counter()
-        response = await call_next(request)
-        duration = time.perf_counter() - start
         path = request.url.path
+        bind_log_context(request_id=req_id, method=request.method, path=path)
+        start = time.perf_counter()
+        try:
+            response = await call_next(request)
+        finally:
+            clear_log_context()
+        duration = time.perf_counter() - start
         REQUEST_COUNT.labels(request.method, path, str(response.status_code)).inc()
         REQUEST_LATENCY.labels(request.method, path).observe(duration)
         response.headers["X-Request-ID"] = req_id

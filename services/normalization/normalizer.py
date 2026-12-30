@@ -1,11 +1,34 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from services.ingestion.redaction import redact_attributes, redact_text
+
+
+def safe_int(value: Any, default: int = 0) -> int:
+    if value is None or value == "":
+        return default
+    try:
+        parsed = float(value)
+        if not math.isfinite(parsed):
+            return default
+        return int(parsed)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def safe_float(value: Any, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    try:
+        parsed = float(value)
+        return parsed if math.isfinite(parsed) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def _parse_ts(value: Any) -> datetime:
@@ -79,16 +102,16 @@ def normalize_telemetry_event(
         "operation": str(raw.get("operation") or "chat"),
         "provider": str(raw.get("provider") or "unknown").lower(),
         "model": str(raw.get("model") or "unknown"),
-        "input_tokens": max(0, int(raw.get("input_tokens") or 0)),
-        "output_tokens": max(0, int(raw.get("output_tokens") or 0)),
-        "cached_tokens": max(0, int(raw.get("cached_tokens") or 0)),
-        "retry_count": max(0, int(raw.get("retry_count") or 0)),
-        "latency_ms": max(0.0, float(raw.get("latency_ms") or 0.0)),
+        "input_tokens": max(0, safe_int(raw.get("input_tokens"), 0)),
+        "output_tokens": max(0, safe_int(raw.get("output_tokens"), 0)),
+        "cached_tokens": max(0, safe_int(raw.get("cached_tokens"), 0)),
+        "retry_count": max(0, safe_int(raw.get("retry_count"), 0)),
+        "latency_ms": max(0.0, safe_float(raw.get("latency_ms"), 0.0)),
         "status": raw_status,
         "error_type": str(raw.get("error_type") or "")[:128],
         "error_message_redacted": err_msg,
-        "http_status": int(raw.get("http_status") or (504 if raw_status == "timeout" else (500 if raw_status == "error" else 200))),
-        "estimated_cost_usd": float(raw.get("estimated_cost_usd") or 0.0),
+        "http_status": safe_int(raw.get("http_status"), 504 if raw_status == "timeout" else (500 if raw_status == "error" else 200)),
+        "estimated_cost_usd": max(0.0, safe_float(raw.get("estimated_cost_usd"), 0.0)),
         "price_snapshot_id": str(raw.get("price_snapshot_id") or ""),
         "cost_type": "estimated",
         "user_hash": user_hash,
@@ -125,6 +148,7 @@ def parse_otlp_traces_payload(
     project_id: str,
     capture_prompts: bool = False,
     redact_pii: bool = True,
+    extra_patterns: list[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Parse OTLP HTTP/JSON `resourceSpans` into canonical (spans, gen_ai_events)."""
     spans_out: list[dict[str, Any]] = []
@@ -133,13 +157,13 @@ def parse_otlp_traces_payload(
     for rs in payload.get("resourceSpans", []):
         res_attrs = _otlp_attrs_to_dict(rs.get("resource", {}).get("attributes"))
         service_name = str(res_attrs.get("service.name", "otel-service"))
-        environment = str(res_attrs.get("deployment.environment", res_attrs.get("environment", "production")))
+        environment = str(res_attrs.get("deployment.environment", res_attrs.get("environment", "production"))).lower()
 
         for ss in rs.get("scopeSpans", []) or rs.get("instrumentationLibrarySpans", []):
             for span in ss.get("spans", []):
                 attrs = _otlp_attrs_to_dict(span.get("attributes"))
-                start_ns = int(span.get("startTimeUnixNano") or 0)
-                end_ns = int(span.get("endTimeUnixNano") or start_ns)
+                start_ns = safe_int(span.get("startTimeUnixNano"), 0)
+                end_ns = safe_int(span.get("endTimeUnixNano"), start_ns)
                 duration_ms = max(0.0, (end_ns - start_ns) / 1e6) if start_ns and end_ns >= start_ns else 0.0
                 status_obj = span.get("status") or {}
                 status_code = status_obj.get("code", 0)
@@ -150,6 +174,7 @@ def parse_otlp_traces_payload(
                     {**res_attrs, **attrs},
                     capture_prompts=capture_prompts,
                     redact_pii=redact_pii,
+                    extra_patterns=extra_patterns,
                 )
                 spans_out.append(
                     {
@@ -201,6 +226,7 @@ def parse_otlp_traces_payload(
                             project_id=project_id,
                             capture_prompts=capture_prompts,
                             redact_pii=redact_pii,
+                            extra_patterns=extra_patterns,
                             default_source="otlp",
                         )
                     )
@@ -215,11 +241,12 @@ def parse_otlp_metrics_payload(
     project_id: str,
     capture_prompts: bool = False,
     redact_pii: bool = True,
+    extra_patterns: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     metrics_out: list[dict[str, Any]] = []
     for rm in payload.get("resourceMetrics", []):
         res_attrs = _otlp_attrs_to_dict(rm.get("resource", {}).get("attributes"))
-        env = str(res_attrs.get("deployment.environment", "production"))
+        env = str(res_attrs.get("deployment.environment", "production")).lower()
         for sm in rm.get("scopeMetrics", []) or rm.get("instrumentationLibraryMetrics", []):
             for metric in sm.get("metrics", []):
                 name = str(metric.get("name") or "metric")
@@ -239,15 +266,16 @@ def parse_otlp_metrics_payload(
                         {
                             "org_id": org_id,
                             "project_id": project_id,
-                            "environment": str(attrs.get("deployment.environment", env)),
+                            "environment": str(attrs.get("deployment.environment", env)).lower(),
                             "metric_name": name,
-                            "value": float(val or 0.0),
+                            "value": safe_float(val, 0.0),
                             "unit": unit,
-                            "timestamp": _parse_ts(int(ts_ns)) if ts_ns else datetime.now(UTC),
+                            "timestamp": _parse_ts(safe_int(ts_ns, 0)) if ts_ns else datetime.now(UTC),
                             "attributes": redact_attributes(
                                 {**res_attrs, **attrs},
                                 capture_prompts=capture_prompts,
                                 redact_pii=redact_pii,
+                                extra_patterns=extra_patterns,
                             ),
                         }
                     )
