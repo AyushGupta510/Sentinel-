@@ -12,7 +12,7 @@ from packages.core.analytics import get_analytics_store
 from packages.core.config import get_settings
 from packages.core.db import db_session, init_db
 from packages.core.logging import configure_logging, get_logger
-from packages.core.models import DesktopPairingSession, Project, RefreshToken
+from packages.core.models import Project, RefreshToken
 from packages.core.queue import get_runtime_bus
 from services.cost_intelligence.engine import detect_cost_anomalies
 from services.notifications.hub import (
@@ -55,13 +55,10 @@ def _write_heartbeat(bus: Any, stats: dict[str, int]) -> None:
             logger.warning("worker_heartbeat_file_failed", error=str(exc))
 
 
-def _cleanup_expired_auth_artifacts(db: Any, now: datetime) -> tuple[int, int]:
-    """Delete expired refresh tokens and used/expired pairing sessions."""
+def _cleanup_expired_refresh_tokens(db: Any, now: datetime) -> int:
+    """Delete expired refresh tokens."""
     refresh_res = db.execute(delete(RefreshToken).where(RefreshToken.expires_at < now))
-    pairing_res = db.execute(
-        delete(DesktopPairingSession).where(DesktopPairingSession.expires_at < now)
-    )
-    return int(refresh_res.rowcount or 0), int(pairing_res.rowcount or 0)
+    return int(refresh_res.rowcount or 0)
 
 
 def run_worker_cycle() -> dict[str, int]:
@@ -78,7 +75,7 @@ def run_worker_cycle() -> dict[str, int]:
 
     with db_session() as db:
         now = datetime.now(UTC)
-        expired_refresh, expired_pairings = _cleanup_expired_auth_artifacts(db, now)
+        expired_refresh = _cleanup_expired_refresh_tokens(db, now)
         projects = list(db.scalars(select(Project)).all())
         for project in projects:
             incs = evaluate_alert_rules(db, store, project.org_id, project.id, now=now)
@@ -122,7 +119,6 @@ def run_worker_cycle() -> dict[str, int]:
         "anomalies_detected": anomalies_detected,
         "rows_pruned": rows_pruned,
         "expired_refresh_tokens_pruned": expired_refresh,
-        "expired_pairing_sessions_pruned": expired_pairings,
     }
     _write_heartbeat(bus, stats)
     return stats

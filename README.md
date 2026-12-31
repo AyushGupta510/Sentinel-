@@ -4,7 +4,7 @@
 
 > Connect your AI application to Sentinel. Understand its health, discover what is making it expensive or unreliable, and find a model or provider that performs better for your actual workload.
 
-Sentinel is a production intelligence platform built as a **modular monolith** (single FastAPI API + separate Python background worker + Next.js 15 web dashboard + optional PySide6 desktop cat companion + Python/TypeScript SDKs). It runs zero-config locally on SQLite and scales in production to **PostgreSQL + pgvector**, **ClickHouse**, **Redis**, and **OpenTelemetry Collector**.
+Sentinel is a focused production intelligence platform built as a **modular monolith**: **Python & TypeScript SDKs** stream redacted telemetry into a **FastAPI API + Python background worker**, powering a **Next.js 15 web dashboard with live WebSocket in-app notifications** (no desktop app). It runs zero-config locally on SQLite and scales in production to **PostgreSQL + pgvector**, **ClickHouse**, and **Redis**.
 
 ---
 
@@ -21,8 +21,7 @@ Sentinel is a production intelligence platform built as a **modular monolith** (
   - [6. Telemetry Ingestion, Redaction & Normalization](#6-telemetry-ingestion-redaction--normalization)
   - [7. Onboarding, Integrations & Official SDKs](#7-onboarding-integrations--official-sdks)
   - [8. Next.js Web Dashboard](#8-nextjs-web-dashboard)
-  - [9. PySide6 Desktop Cat Companion](#9-pyside6-desktop-cat-companion)
-  - [10. Sentinel Universe Design System](#10-sentinel-universe-design-system)
+  - [9. Sentinel Universe Design System](#9-sentinel-universe-design-system)
 - [Storage Split & Runtime Modes](#storage-split--runtime-modes)
 - [Data Model Summary](#data-model-summary)
 - [API & WebSocket Reference](#api--websocket-reference)
@@ -53,7 +52,6 @@ flowchart LR
         SDK["Python / TS SDKs"]
         Webhooks["GitHub / Vercel / Sentry"]
         Web["Next.js 15 Dashboard"]
-        Cat["PySide6 Desktop Companion"]
     end
 
     subgraph Backend["Sentinel Backend"]
@@ -72,7 +70,6 @@ flowchart LR
     SDK --> API
     Webhooks --> API
     Web <-->|REST + WebSocket| API
-    Cat <-->|HTTPS + WebSocket| API
 
     API --> Services
     Worker --> Services
@@ -95,7 +92,7 @@ flowchart LR
 | 7 | Model Intelligence (Engine C) | `services/model_advisor/engine.py` |
 | 8 | Investigation Engine | `services/investigator/{graph,rag,llm}.py` |
 | 9 | Security, Approvals & Verification | `services/approvals/policy.py`, `packages/core/security.py` |
-| 10 | User Experience | `apps/web/`, `services/notifications/hub.py`, `desktop/companion/`, `design/` |
+| 10 | User Experience | `apps/web/`, `services/notifications/hub.py`, `design/` |
 
 ---
 
@@ -200,7 +197,9 @@ Enforced controls across the backend:
 - **TypeScript SDK (`sdks/typescript/`, package `@sentinel/sdk`):** Zero-runtime-dependency TypeScript/Node.js SDK with build & test scripts.
 
 ### 8. Next.js Web Dashboard
-Built with **Next.js 15.1.3**, **React 19**, **Tailwind CSS 3.4**, **Recharts**, **Framer Motion (`motion`)**, **Lucide Icons**, and **Three.js** (`UniverseScene.tsx` with clickable Lighthouse, Terminal, Spire, and Model Observatory + Canvas2D fallback).
+Built with **Next.js 15.1.3**, **React 19**, **Tailwind CSS 3.4**, **Recharts**, **Framer Motion (`motion`)**, and **Lucide Icons**, with live WebSocket in-app notifications (`WS /ws/notifications`) and the 5 pixel-art astronaut-cat mascot visuals (`PixelCompanion.tsx` + `apps/web/public/sprites/`).
+
+**Data flow:** Python & TypeScript SDKs → FastAPI API + Python background worker → Next.js 15 web dashboard + live WebSocket in-app notifications (no desktop app).
 
 **Routes (`apps/web/src/app/`):**
 - `/` — Landing / project showcase & selection
@@ -209,19 +208,12 @@ Built with **Next.js 15.1.3**, **React 19**, **Tailwind CSS 3.4**, **Recharts**,
 - `/projects/[id]/costs` — Cost intelligence, breakdowns, anomalies & billed records
 - `/projects/[id]/advisor` — Model catalog, workload evals, 3-tier recommendations & staging compare
 - `/projects/[id]/deployments` — Deployments & incident correlations
-- `/projects/[id]/settings` — API keys, onboarding snippets, integrations & desktop companion pairing
+- `/projects/[id]/settings` — API keys, onboarding snippets & integrations
 
-**Notable UI Components (`apps/web/src/components/`):** `AppShell`, `LandingShowcase`, `UniverseScene`, `PixelWorld`, `PixelCompanion`, `AstronautCat`, `SentinelGuardian`, `PixelIcons`, `PixelUI`, `ui/SentinelUI`, `ClickSpark`, `MotionProvider`.
+**Notable UI Components (`apps/web/src/components/`):** `AppShell`, `LandingShowcase`, `NotificationCenter`, `PixelCompanion`, `ui/SentinelUI`, `ClickSpark`, `MotionProvider`.
 
-### 9. PySide6 Desktop Cat Companion
-An optional floating, animated desktop client (`desktop/companion/`) connected over HTTPS and WebSocket:
-- **7 `CatState` values:** `idle`, `working`, `healthy`, `warning`, `critical`, `success`, `offline` (each with label & accent color).
-- Headless `CatStateMachine` (`state_machine.py`) handles transitions, pause mode, and event category filtering (`incident`, `cost`, `approval`, `verification`).
-- Modules: `main.py` (tray & event bridge), `client.py` (API/WS client), `companion_window.py` (`SentinelCompanionWindow`), `world_widget.py` (`SentinelWorldWidget`), `cat_widget.py` (`FloatingCatWidget`), `universe.py`.
-- Supports device pairing, per-device preferences, live status updates, and decorative previews that never overwrite real Sentinel health state.
-
-### 10. Sentinel Universe Design System
-Defined in `docs/sentinel_universe_design_system.md` and `design/sentinel_universe.json`, deterministically rendered via `design/generate_assets.py` into shared transparent portraits and sprite sheets in both `apps/web/public/sprites/` and `desktop/companion/assets/sprites/`.
+### 9. Sentinel Universe Design System
+Defined in `docs/sentinel_universe_design_system.md` and `design/sentinel_universe.json`, deterministically rendered via `design/generate_assets.py` into shared transparent portraits and sprite sheets in `apps/web/public/sprites/`.
 - **Palette:** Midnight navy (`#10182B`), deep indigo (`#171B38`), electric cyan (`#69D7D2`), neon turquoise (`#54E6D0`), electric blue (`#779CFF`), sunset orange (`#FF9C61`), golden yellow (`#FFC66B`), coral pink (`#E77B99`), violet (`#A779EF`), soft mint (`#85E3C3`).
 - **Typography:** `Inter` (UI/headings/body), `JetBrains Mono` with `tabular-nums` (KPIs/IDs/code), `Press Start 2P` & `Silkscreen` (decorative wordmark/eyebrow accents only).
 - **5 Astronaut Cat Characters:**
@@ -260,7 +252,7 @@ Controlled by `SENTINEL_STORAGE_MODE`:
 - **RAG Knowledge Base:** `runbook_documents`, `runbook_chunks`
 - **Cost & Model Catalog:** `model_catalog_entries`, `model_price_snapshots`, `billed_cost_records`, `cost_anomalies`
 - **Model Evaluations & Recommendations:** `workload_profiles`, `eval_datasets`, `eval_cases`, `eval_runs`, `eval_results`, `model_recommendations`
-- **Governance, UX & Product Analytics:** `audit_logs`, `notifications`, `desktop_devices`, `product_metric_events`
+- **Governance, UX & Product Analytics:** `audit_logs`, `notifications`, `product_metric_events` (legacy `desktop_devices` and `desktop_pairing_sessions` tables remain in Alembic history)
 
 ### Analytical Tables (`migrations/clickhouse/001_init.sql`)
 - `telemetry_events` (`MergeTree`, 90-day TTL, partitioned by month)
@@ -347,17 +339,14 @@ Interactive OpenAPI docs are served at **`http://localhost:8000/docs`**.
 | `POST` | `/api/v1/projects/{project_id}/recommendations/{rec_id}/decision` |
 | `POST` | `/api/v1/projects/{project_id}/recommendations/{rec_id}/compare-staging` |
 
-### Webhooks, Notifications & Desktop Companion (`apps/api/routers/webhooks_desktop.py`)
+### Webhooks & Notifications (`apps/api/routers/webhooks_desktop.py`)
 | Method | Path |
 |---|---|
 | `POST` | `/api/v1/webhooks/github` |
 | `POST` | `/api/v1/webhooks/vercel` |
 | `POST` | `/api/v1/webhooks/sentry` |
 | `GET` | `/api/v1/notifications` |
-| `POST` | `/api/v1/desktop/pair` |
-| `GET` | `/api/v1/desktop/devices` |
-| `PATCH` / `DELETE` | `/api/v1/desktop/devices/{device_id}` |
-| `GET` | `/api/v1/desktop/state` |
+| `POST` | `/api/v1/notifications/{notification_id}/acknowledge` |
 | `WS` | `/ws/notifications` |
 
 ---
@@ -385,7 +374,6 @@ Project_Sentinel/
 ├── sdks/
 │   ├── python/              # sentinel-sdk-python
 │   └── typescript/          # @sentinel/sdk
-├── desktop/companion/       # PySide6 floating astronaut cat companion & state machine
 ├── design/                  # sentinel_universe.json, generate_assets.py, portraits & 13-frame sprite sheets
 ├── migrations/
 │   ├── clickhouse/          # 001_init.sql (MergeTree + AggregatingMergeTree DDL)
@@ -398,7 +386,7 @@ Project_Sentinel/
 ├── Obsidian Vault/          # Original planning notes & images (kept untouched as source of truth)
 ├── .github/workflows/ci.yml # GitHub Actions CI (backend lint+test, frontend lint+build)
 ├── .env.example             # Full environment configuration template
-├── Makefile                 # Shortcut commands for local dev, test, lint, demo, desktop
+├── Makefile                 # Shortcut commands for local dev, test, lint, demo
 └── pyproject.toml           # Python monorepo manifest & optional extras
 ```
 
@@ -418,11 +406,10 @@ make dev-web     # Next.js dashboard on http://localhost:3000
 
 # Optional:
 make demo        # Emit realistic customer-support AI telemetry & anomalies
-make desktop     # Launch PySide6 desktop cat companion (requires: pip install -e ".[desktop]")
 ```
 
 Optional Python dependency groups in `pyproject.toml`:
-`postgres` (`psycopg`, `pgvector`) · `clickhouse` (`clickhouse-connect`) · `redis` (`redis`) · `ai` (`langchain-core`, `langgraph`, `langsmith`) · `desktop` (`PySide6`) · `dev` (`pytest`, `pytest-asyncio`, `ruff`).
+`postgres` (`psycopg`, `pgvector`) · `clickhouse` (`clickhouse-connect`) · `redis` (`redis`) · `ai` (`langchain-core`, `langgraph`, `langsmith`) · `dev` (`pytest`, `pytest-asyncio`, `ruff`).
 
 ---
 
@@ -447,7 +434,7 @@ Services started:
 
 ```bash
 make test   # pytest -v
-make lint   # ruff check apps packages services integrations sdks/python desktop tests
+make lint   # ruff check apps packages services integrations sdks/python scripts tests
 ```
 
 **Automated test coverage:**
@@ -462,9 +449,8 @@ make lint   # ruff check apps packages services integrations sdks/python desktop
   - `test_policy_engine_blocks_forbidden_and_direct_prod_switch`
   - `test_prompt_injection_detection_and_wrapping`
   - `test_python_sdk_redacts_and_never_swallows_errors`
-  - `test_desktop_cat_state_machine_and_filters`
 
-**CI (`.github/workflows/ci.yml`):** Runs on push/PR to `main` — Python 3.12 (`pip install -e ".[dev,ai]"`, `ruff check`, Alembic migration cycle, `pytest -v`), TypeScript SDK (`npm test`), Web Dashboard (`npm run build`), and Tauri Companion (`npm test`, `npm run build`, native builds).
+**CI (`.github/workflows/ci.yml`):** Runs on push/PR to `main` — Python 3.12 (`pip install -e ".[dev,ai]"`, `ruff check`, Alembic migration cycle, `pytest -v`), TypeScript SDK (`npm test`), and Web Dashboard (`npm run build`).
 
 ---
 

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from sentinel_sdk import Sentinel
 
-from desktop.companion.state_machine import CatState, CatStateMachine
 from integrations.github.analyzer import analyze_repository_files
 from services.approvals.policy import evaluate_action_policy
 from services.ingestion.redaction import redact_attributes, redact_text
@@ -133,18 +132,3 @@ def test_python_sdk_redacts_and_never_swallows_errors():
     assert sdk.buffer_size() == 2
     assert sdk._buffer[1]["status"] == "timeout"
     assert "sk-123456" not in sdk._buffer[1]["error_message"]
-
-
-def test_desktop_cat_state_machine_and_filters():
-    sm = CatStateMachine(event_filters={"incident", "approval"})
-    state, notify = sm.handle_event({"category": "incident", "cat_state": "critical", "title": "Spike!"})
-    assert state == CatState.CRITICAL
-    assert notify is True
-
-    state2, notify2 = sm.handle_event({"category": "cost", "cat_state": "warning", "title": "Cost up"})
-    assert state2 == CatState.WARNING
-    assert notify2 is False  # filtered out
-
-    sm.paused = True
-    _, notify3 = sm.handle_event({"category": "incident", "cat_state": "critical", "title": "Another"})
-    assert notify3 is False

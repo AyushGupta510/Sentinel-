@@ -44,7 +44,6 @@ const INTEGRATIONS = [
   "Vercel",
   "Sentry",
   "Langfuse",
-  "PySide6 Cat",
 ];
 
 const LANGGRAPH_STEPS = [
@@ -729,7 +728,7 @@ export function LandingShowcase({
               </h3>
               <p className="mt-2 max-w-lg text-sm leading-relaxed text-[#564F51]">
                 Sentinel pinpoints which feature, model, or deployment drove a jump—and routes
-                structured alerts straight to your dashboard and desktop companion.
+                structured alerts straight to your dashboard.
               </p>
             </div>
 
@@ -891,7 +890,7 @@ export function LandingShowcase({
                   num: "01",
                   word: "connect",
                   tone: "peach" as const,
-                  desc: "Generate a scoped SDK key, wrap LLM calls with the Python or TypeScript SDK, and pair your optional desktop cat companion.",
+                  desc: "Generate a scoped SDK key, wrap LLM calls with the Python or TypeScript SDK, and stream live telemetry straight into your dashboard.",
                 },
                 {
                   num: "02",
@@ -943,8 +942,8 @@ export function LandingShowcase({
             </h2>
           </div>
           <p className="max-w-sm text-sm text-[#564F51]">
-            Handcrafted pixel-art astronaut cats react to real Sentinel health states in both the
-            web dashboard and the PySide6 desktop companion.
+            Handcrafted pixel-art astronaut cats react to real Sentinel health states inside the
+            web dashboard.
           </p>
         </div>
 

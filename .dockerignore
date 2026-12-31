@@ -16,9 +16,6 @@ __pycache__
 apps/web/node_modules
 apps/web/.next
 apps/web/tsconfig.tsbuildinfo
-desktop/tauri-companion/node_modules
-desktop/tauri-companion/dist
-desktop/tauri-companion/src-tauri/target
 sdks/typescript/node_modules
 sdks/typescript/dist
 Obsidian Vault

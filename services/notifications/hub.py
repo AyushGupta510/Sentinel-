@@ -45,7 +45,8 @@ def validate_outbound_webhook_url(url: str) -> None:
         if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
             raise ValueError(f"Webhook URL resolves to blocked internal IP range ({ip_str})")
 
-# Valid desktop cat states from product specification:
+
+# Valid dashboard companion states from product specification:
 # Idle, Working, Healthy, Warning, Critical, Success, Offline
 VALID_CAT_STATES = {"idle", "working", "healthy", "warning", "critical", "success", "offline"}
 
@@ -65,19 +66,16 @@ def severity_to_cat_state(severity: str, category: str = "") -> str:
 
 
 class NotificationHub:
-    """In-process WebSocket fan-out hub for browser dashboards and PySide6 desktop companions."""
+    """In-process WebSocket fan-out hub for browser dashboards."""
 
     def __init__(self) -> None:
         self._connections: dict[str, set[WebSocket]] = {}  # org_id -> set[WebSocket]
-        self._device_sockets: dict[WebSocket, dict[str, Any]] = {}
         self._lock = asyncio.Lock()
 
-    async def connect(self, org_id: str, websocket: WebSocket, device_meta: dict[str, Any] | None = None) -> None:
+    async def connect(self, org_id: str, websocket: WebSocket) -> None:
         await websocket.accept()
         async with self._lock:
             self._connections.setdefault(org_id, set()).add(websocket)
-            if device_meta:
-                self._device_sockets[websocket] = device_meta
 
     async def disconnect(self, org_id: str, websocket: WebSocket) -> None:
         async with self._lock:
@@ -86,72 +84,13 @@ class NotificationHub:
                 conns.discard(websocket)
                 if not conns:
                     self._connections.pop(org_id, None)
-            self._device_sockets.pop(websocket, None)
-
-    def is_device_online(self, device_id: str) -> bool:
-        if not device_id:
-            return False
-        return any(meta.get("device_id") == device_id for meta in list(self._device_sockets.values()))
-
-    def update_device_meta(
-        self,
-        device_id: str,
-        *,
-        enabled: bool | None = None,
-        paused: bool | None = None,
-        event_filters: list[str] | None = None,
-    ) -> int:
-        updated = 0
-        for meta in list(self._device_sockets.values()):
-            if meta.get("device_id") != device_id:
-                continue
-            if enabled is not None:
-                meta["enabled"] = enabled
-            if paused is not None:
-                meta["paused"] = paused
-            if event_filters is not None:
-                meta["event_filters"] = list(event_filters)
-            updated += 1
-        return updated
-
-    async def disconnect_device(self, device_id: str, code: int = 4401) -> int:
-        if not device_id:
-            return 0
-        to_close: list[tuple[str, WebSocket]] = []
-        async with self._lock:
-            for org_id, conns in list(self._connections.items()):
-                for ws in list(conns):
-                    meta = self._device_sockets.get(ws)
-                    if meta and meta.get("device_id") == device_id:
-                        to_close.append((org_id, ws))
-                        conns.discard(ws)
-                        self._device_sockets.pop(ws, None)
-                if not conns:
-                    self._connections.pop(org_id, None)
-        for _org_id, ws in to_close:
-            try:
-                await ws.close(code=code)
-            except Exception:
-                pass
-        return len(to_close)
 
     async def broadcast(self, org_id: str, message: dict[str, Any]) -> int:
         async with self._lock:
             targets = list(self._connections.get(org_id, ()))
-            metas = {ws: dict(self._device_sockets[ws]) for ws in targets if ws in self._device_sockets}
         sent = 0
         stale: list[WebSocket] = []
-        msg_type = message.get("type", "")
-        bypass_filters = msg_type in ("notification_ack", "device_updated")
-        cat_category = message.get("category", "")
         for ws in targets:
-            meta = metas.get(ws)
-            if meta and not bypass_filters:
-                if meta.get("paused") or not meta.get("enabled", True):
-                    continue
-                filters = meta.get("event_filters")
-                if filters is not None and cat_category and cat_category not in filters:
-                    continue
             try:
                 await ws.send_json(message)
                 sent += 1

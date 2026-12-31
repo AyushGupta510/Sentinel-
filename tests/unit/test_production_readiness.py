@@ -8,11 +8,11 @@ from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
 from apps.api.main import create_app
-from apps.worker.main import _cleanup_expired_auth_artifacts, run_worker_cycle
+from apps.worker.main import _cleanup_expired_refresh_tokens, run_worker_cycle
 from packages.core.config import Settings, get_settings
 from packages.core.db import db_session, normalize_database_url
 from packages.core.logging import redact_sensitive_fields
-from packages.core.models import DesktopPairingSession, RefreshToken, User
+from packages.core.models import RefreshToken, User
 from packages.core.security import decrypt_secret, encrypt_secret, hash_api_key
 
 
@@ -181,7 +181,7 @@ def test_readyz_reports_non_production_backends_and_worker_heartbeat(client: Tes
         get_settings.cache_clear()
 
 
-def test_worker_prunes_expired_refresh_tokens_and_pairing_sessions(client: TestClient):
+def test_worker_prunes_expired_refresh_tokens(client: TestClient):
     reg = client.post(
         "/api/v1/auth/register",
         json={
@@ -192,26 +192,14 @@ def test_worker_prunes_expired_refresh_tokens_and_pairing_sessions(client: TestC
         },
     ).json()
     user_id = reg["user"]["id"]
-    org_id = reg["organization"]["id"]
     past = datetime.now(UTC) - timedelta(days=2)
 
     with db_session() as db:
         assert db.get(User, user_id) is not None
         db.add(RefreshToken(user_id=user_id, token_hash=hash_api_key("expired-rt"), expires_at=past))
-        db.add(
-            DesktopPairingSession(
-                org_id=org_id,
-                user_id=user_id,
-                device_name="Old",
-                code_hash=hash_api_key("SNT-OLD1-OLD2"),
-                event_filters=["incident"],
-                expires_at=past,
-            )
-        )
         db.flush()
-        rt_pruned, ps_pruned = _cleanup_expired_auth_artifacts(db, datetime.now(UTC))
+        rt_pruned = _cleanup_expired_refresh_tokens(db, datetime.now(UTC))
         assert rt_pruned >= 1
-        assert ps_pruned >= 1
 
 
 def test_normalize_database_url_maps_paas_postgres_to_psycopg():

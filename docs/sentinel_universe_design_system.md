@@ -1,6 +1,6 @@
 # Sentinel — The Living AI Universe Design System
 
-Unified frontend & desktop companion design reference for **Sentinel — The AI Production Guardian**.
+Unified frontend design reference for **Sentinel — The AI Production Guardian**.
 
 ## 1. Unified Color Palette
 
@@ -32,7 +32,7 @@ Unified frontend & desktop companion design reference for **Sentinel — The AI 
 
 ## 3. Astronaut Cat Character Collection
 
-Generated deterministically from [`design/sentinel_universe.json`](../design/sentinel_universe.json) via [`design/generate_assets.py`](../design/generate_assets.py) into shared transparent PNG portraits and 13-frame sprite sheets (`apps/web/public/sprites/` and `desktop/companion/assets/sprites/`):
+Generated deterministically from [`design/sentinel_universe.json`](../design/sentinel_universe.json) via [`design/generate_assets.py`](../design/generate_assets.py) into shared transparent PNG portraits and 13-frame sprite sheets (`apps/web/public/sprites/`):
 
 | ID | Name | Title | Role | Trim | Eye | Collar |
 |---|---|---|---|---|---|---|
@@ -48,7 +48,7 @@ Each `<cat_id>_sheet.png` contains 13 crisp `128×128` nearest-neighbor frames (
 
 `0: idle` · `1: blink` · `2: walking` · `3: happy` · `4: thinking` · `5: sleeping` · `6: running` · `7: excited` · `8: sad` · `9: alert` · `10: working` · `11: investigating` · `12: celebrating`
 
-## 5. Event-to-Character Mapping (Web & PySide6)
+## 5. Event-to-Character Mapping
 
 | System Event | `CatState` | Astronaut Cat Activity |
 |---|---|---|
@@ -60,10 +60,7 @@ Each `<cat_id>_sheet.png` contains 13 crisp `128×128` nearest-neighbor frames (
 | System recovered / fix verified | `success` | `celebrating` / `excited` |
 | Disconnected / no activity | `offline` | `sleeping` |
 
-Decorative activity previews in the desktop companion **never** overwrite `CatState` (real Sentinel health).
-
 ## 6. Architecture Boundaries (Frontend & UI Only)
 
-- **Protected (zero edits):** `apps/api/**`, `apps/worker/**`, `packages/**`, `services/**`, `integrations/**`, `migrations/**`, `infra/**`, `sdks/**`, `examples/**`, `.env*`, `tests/**`, `desktop/companion/client.py`.
-- **Web App (`apps/web/`):** Next.js 15 + React 19 + Tailwind CSS + Recharts + Framer Motion (`motion`) + Three.js (`UniverseScene.tsx`, full DPR antialiased with clickable Lighthouse, Terminal, Spire, and Model Observatory + crisp Canvas2D fallback).
-- **Desktop Companion (`desktop/companion/`):** Native Python PySide6 preserved — `SentinelCompanionWindow` (`companion_window.py`), `SentinelWorldWidget` (`world_widget.py`), upgraded `FloatingCatWidget` (`cat_widget.py`), `universe.py`, extended backwards-compatible `state_machine.py`, and preserved tray/event bridge in `main.py`.
+- **Protected (zero edits):** `apps/api/**`, `apps/worker/**`, `packages/**`, `services/**`, `integrations/**`, `migrations/**`, `infra/**`, `sdks/**`, `examples/**`, `.env*`, `tests/**`.
+- **Web App (`apps/web/`):** Next.js 15 + React 19 + Tailwind CSS + Recharts + Framer Motion (`motion`) + Lucide Icons, with live WebSocket in-app notifications (`NotificationCenter.tsx`) and the 5 pixel-art astronaut-cat mascots (`PixelCompanion.tsx`, `apps/web/public/sprites/`, `apps/web/src/lib/universe.ts`).

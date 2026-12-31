@@ -272,11 +272,6 @@ export function AppShell({ projectId, children }: Props) {
             return;
           }
 
-          if (msg.type === "device_updated") {
-            window.dispatchEvent(new CustomEvent("sentinel:device-updated", { detail: msg }));
-            return;
-          }
-
           if (msg.type === "notification_ack") {
             if (msg.id) {
               setNotifications((prev) =>

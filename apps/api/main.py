@@ -98,17 +98,33 @@ def _check_worker_liveness(bus: Any) -> dict[str, Any]:
     settings = get_settings()
     max_age = max(15, settings.worker_heartbeat_max_age_seconds)
     hb = bus.cache.get("worker:heartbeat")
-    if not isinstance(hb, dict) or not hb.get("ts"):
-        return {"status": "unknown", "age_seconds": None}
-    try:
-        age = max(0.0, time.time() - float(hb["ts"]))
-        return {
-            "status": "ok" if age <= max_age else "stale",
-            "age_seconds": round(age, 1),
-            "last_cycle": hb.get("last_cycle"),
-        }
-    except (TypeError, ValueError):
-        return {"status": "unknown", "age_seconds": None}
+    if isinstance(hb, dict) and hb.get("ts"):
+        try:
+            age = max(0.0, time.time() - float(hb["ts"]))
+            return {
+                "status": "ok" if age <= max_age else "stale",
+                "age_seconds": round(age, 1),
+                "last_cycle": hb.get("last_cycle"),
+            }
+        except (TypeError, ValueError):
+            pass
+
+    hb_file = settings.worker_heartbeat_file
+    if hb_file:
+        try:
+            path = Path(hb_file)
+            if path.is_file():
+                ts = float(path.read_text(encoding="utf-8").strip())
+                age = max(0.0, time.time() - ts)
+                return {
+                    "status": "ok" if age <= max_age else "stale",
+                    "age_seconds": round(age, 1),
+                    "source": "heartbeat_file",
+                }
+        except (OSError, TypeError, ValueError):
+            pass
+
+    return {"status": "unknown", "age_seconds": None}
 
 
 def _route_label(request: Request) -> str:

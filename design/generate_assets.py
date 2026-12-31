@@ -5,7 +5,7 @@ Outputs:
 - design/sprites/<cat_id>.png              (192x192 crisp portrait scaled 6x from 32x32)
 - design/sprites/<cat_id>_sheet.png        (12 poses + blink frame, 128x128 per frame, nearest-neighbor)
 - design/sprites/character_sheet.png       (overview showcase sheet of all 5 astronaut cats)
-- Copied into apps/web/public/sprites/ and desktop/companion/assets/sprites/
+- Copied into apps/web/public/sprites/
 """
 
 from __future__ import annotations
@@ -19,9 +19,8 @@ ROOT = Path(__file__).resolve().parent.parent
 SPEC_PATH = ROOT / "design" / "sentinel_universe.json"
 OUT_DESIGN = ROOT / "design" / "sprites"
 OUT_WEB = ROOT / "apps" / "web" / "public" / "sprites"
-OUT_DESKTOP = ROOT / "desktop" / "companion" / "assets" / "sprites"
 
-# Exact pose index ordering shared by Web & PySide6 sprite sheet renderers
+# Exact pose index ordering shared by the web sprite sheet renderer
 POSES = [
     "idle",
     "blink",
@@ -319,7 +318,7 @@ def main() -> None:
     spec = json.loads(SPEC_PATH.read_text(encoding="utf-8"))
     cats = spec["characters"]
 
-    for d in (OUT_DESIGN, OUT_WEB, OUT_DESKTOP):
+    for d in (OUT_DESIGN, OUT_WEB):
         d.mkdir(parents=True, exist_ok=True)
 
     cell_w, cell_h = 160, 210
@@ -351,9 +350,8 @@ def main() -> None:
         sheet_path = OUT_DESIGN / f"{cat['id']}_sheet.png"
         sprite_row_scaled.save(sheet_path)
 
-        for dest in (OUT_WEB, OUT_DESKTOP):
-            shutil.copy2(portrait_path, dest / portrait_path.name)
-            shutil.copy2(sheet_path, dest / sheet_path.name)
+        shutil.copy2(portrait_path, OUT_WEB / portrait_path.name)
+        shutil.copy2(sheet_path, OUT_WEB / sheet_path.name)
 
         x0 = 20 + idx * cell_w
         y0 = 58

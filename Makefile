@@ -1,4 +1,4 @@
-.PHONY: help setup dev-api dev-worker dev-web test lint check-all demo desktop
+.PHONY: help setup dev-api dev-worker dev-web test lint check-all demo
 
 help:
 	@echo "Project Sentinel Commands:"
@@ -8,7 +8,6 @@ help:
 	@echo "  make test        - Run pytest test suite"
 	@echo "  make lint        - Run ruff linter"
 	@echo "  make demo        - Run sample AI customer-support demo emitting telemetry"
-	@echo "  make desktop     - Launch PySide6 desktop cat companion"
 
 dev-api:
 	.venv/bin/uvicorn apps.api.main:app --reload --host 0.0.0.0 --port 8000
@@ -23,10 +22,7 @@ test:
 	.venv/bin/pytest -v
 
 lint:
-	.venv/bin/ruff check apps packages services integrations sdks/python desktop tests
+	.venv/bin/ruff check apps packages services integrations sdks/python scripts tests
 
 demo:
 	.venv/bin/python examples/demo_app/app.py
-
-desktop:
-	.venv/bin/python -m desktop.companion.main

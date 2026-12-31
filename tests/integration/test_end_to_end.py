@@ -226,15 +226,7 @@ def test_full_end_to_end_sentinel_journey(client):
     assert decide["approval"]["status"] == "executed"
     assert decide["verification"] is not None
 
-    # 10. Desktop Cat pairing + state endpoint + Overview 5 questions + Audit Log + Worker
-    pair = client.post("/api/v1/desktop/pair", headers=headers, json={"device_name": "Dev Laptop"}).json()
-    cat_state = client.get(
-        "/api/v1/desktop/state",
-        headers={"X-Sentinel-Device-Token": pair["pairing_token"]},
-    )
-    assert cat_state.status_code == 200
-    assert cat_state.json()["cat_state"] in ("healthy", "warning", "critical", "working", "idle")
-
+    # 10. Overview 5 questions + Audit Log + Worker
     overview = client.get(f"/api/v1/projects/{pid}/overview", headers=headers).json()
     assert "five_questions" in overview
     assert len(overview["five_questions"]) == 5
