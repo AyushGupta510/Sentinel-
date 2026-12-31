@@ -24,6 +24,12 @@ _INSPECTABLE_FILES = {
     "streamlit_app.py",
     "app.py",
     "main.py",
+    "llm.py",
+    "model.py",
+    "models.py",
+    "chains.py",
+    "agent.py",
+    "config.py",
     "server.js",
     "server.ts",
     "index.ts",
@@ -37,7 +43,7 @@ _INSPECTABLE_FILES = {
 _SKIP_DIRS = {"node_modules", ".git", ".venv", "venv", "__pycache__", "dist", "build", ".next"}
 
 _MODEL_ID_REGEX = re.compile(
-    r"\b(gpt-4\.1[^\s'\"`]*|gpt-4o-mini|gpt-4o|gpt-4-turbo|gpt-3\.5-turbo|o3-mini|o1-mini|"
+    r"\b(openai/gpt-oss-(?:120b|20b)|gpt-4\.1[^\s'\"`]*|gpt-4o-mini|gpt-4o|gpt-4-turbo|gpt-3\.5-turbo|o3-mini|o1-mini|"
     r"claude-3-5-sonnet[^\s'\"`]*|claude-3-5-haiku[^\s'\"`]*|claude-3-opus[^\s'\"`]*|"
     r"gemini-2\.5-pro|gemini-2\.5-flash|gemini-2\.0-flash|gemini-1\.5-pro|gemini-1\.5-flash|"
     r"llama-3\.3-70b[^\s'\"`]*|llama-3\.1-8b[^\s'\"`]*|mixtral-8x7b[^\s'\"`]*|"
@@ -80,6 +86,9 @@ def analyze_repository_files(files: dict[str, str], repo_url: str = "") -> dict[
     elif "express" in combined_lower:
         framework = "Express"
 
+    # Strip HuggingFace/Groq model-slug prefixes like "openai/gpt-oss-20b" so they don't falsely trigger "OpenAI SDK".
+    lib_scan_lower = re.sub(r"openai/gpt-oss-(?:120b|20b)\b", "gpt-oss", combined_lower)
+
     # AI library detection
     ai_libs = []
     for label, token in (
@@ -95,7 +104,7 @@ def analyze_repository_files(files: dict[str, str], repo_url: str = "") -> dict[
         ("LiteLLM", "litellm"),
         ("Vercel AI SDK", '"ai"'),
     ):
-        if token in combined_lower:
+        if token in lib_scan_lower:
             ai_libs.append(label)
 
     # Observability detection

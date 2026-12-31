@@ -13,8 +13,6 @@ from services.cost_intelligence.catalog import get_active_price_snapshot
 from services.ingestion.redaction import redact_attributes, redact_text
 from services.normalization.normalizer import (
     normalize_telemetry_event,
-    parse_otlp_metrics_payload,
-    parse_otlp_traces_payload,
     safe_float,
 )
 from services.reliability.engine import evaluate_alert_rules
@@ -203,49 +201,3 @@ def ingest_metrics(
             }
         )
     return store.insert_metrics(cleaned)
-
-
-def ingest_otlp_traces(
-    db: Session,
-    store: AnalyticsStore,
-    bus: RuntimeBus,
-    project: Project,
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    extra_patterns = (project.privacy_config or {}).get("extra_redaction_patterns")
-    spans, gen_ai_events = parse_otlp_traces_payload(
-        payload,
-        org_id=project.org_id,
-        project_id=project.id,
-        capture_prompts=project.capture_prompts,
-        redact_pii=project.redact_pii,
-        extra_patterns=extra_patterns,
-    )
-    span_count = store.insert_spans(spans)
-    ev_res = (
-        ingest_events(db, store, bus, project, gen_ai_events, default_source="otlp")
-        if gen_ai_events
-        else {"accepted": 0, "new_incidents": []}
-    )
-    return {
-        "spans_accepted": span_count,
-        "genai_events_accepted": ev_res["accepted"],
-        "new_incidents": ev_res["new_incidents"],
-    }
-
-
-def ingest_otlp_metrics(
-    store: AnalyticsStore,
-    project: Project,
-    payload: dict[str, Any],
-) -> dict[str, Any]:
-    extra_patterns = (project.privacy_config or {}).get("extra_redaction_patterns")
-    metrics = parse_otlp_metrics_payload(
-        payload,
-        org_id=project.org_id,
-        project_id=project.id,
-        capture_prompts=project.capture_prompts,
-        redact_pii=project.redact_pii,
-        extra_patterns=extra_patterns,
-    )
-    return {"metrics_accepted": store.insert_metrics(metrics)}

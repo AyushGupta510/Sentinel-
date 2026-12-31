@@ -1,0 +1,144 @@
+# Production Docker Compose overlay.
+# Usage:
+#   docker compose -f infra/docker/docker-compose.yml -f infra/docker/docker-compose.prod.yml --env-file .env.production up -d
+#
+# All secrets and public origins are REQUIRED (no insecure defaults).
+
+services:
+  postgres:
+    ports: !reset []
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER is required}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB is required}
+    deploy:
+      resources:
+        limits:
+          memory: 2G
+
+  clickhouse:
+    ports: !reset []
+    environment:
+      CLICKHOUSE_USER: ${SENTINEL_CLICKHOUSE_USER:?SENTINEL_CLICKHOUSE_USER is required}
+      CLICKHOUSE_PASSWORD: ${SENTINEL_CLICKHOUSE_PASSWORD:?SENTINEL_CLICKHOUSE_PASSWORD is required}
+      CLICKHOUSE_DB: ${SENTINEL_CLICKHOUSE_DATABASE:?SENTINEL_CLICKHOUSE_DATABASE is required}
+    deploy:
+      resources:
+        limits:
+          memory: 4G
+
+  redis:
+    ports: !reset []
+    command:
+      [
+        "redis-server",
+        "--appendonly",
+        "yes",
+        "--requirepass",
+        "${REDIS_PASSWORD:?REDIS_PASSWORD is required}",
+      ]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD is required}
+
+  migrate:
+    env_file:
+      - ../../.env.production
+    environment:
+      SENTINEL_ENV: production
+      SENTINEL_STORAGE_MODE: production
+      SENTINEL_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      SENTINEL_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+
+  api:
+    ports: !reset []
+    env_file:
+      - ../../.env.production
+    environment:
+      SENTINEL_ENV: production
+      SENTINEL_STORAGE_MODE: production
+      SENTINEL_AUTO_CREATE_TABLES: "false"
+      SENTINEL_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      SENTINEL_CLICKHOUSE_HOST: clickhouse
+      SENTINEL_CLICKHOUSE_PORT: 8123
+      SENTINEL_CLICKHOUSE_USER: ${SENTINEL_CLICKHOUSE_USER:?}
+      SENTINEL_CLICKHOUSE_PASSWORD: ${SENTINEL_CLICKHOUSE_PASSWORD:?}
+      SENTINEL_CLICKHOUSE_DATABASE: ${SENTINEL_CLICKHOUSE_DATABASE:?}
+      SENTINEL_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+      SENTINEL_JWT_SECRET: ${SENTINEL_JWT_SECRET:?SENTINEL_JWT_SECRET is required}
+      SENTINEL_ENCRYPTION_KEY: ${SENTINEL_ENCRYPTION_KEY:?SENTINEL_ENCRYPTION_KEY is required}
+      SENTINEL_CORS_ORIGINS: ${SENTINEL_CORS_ORIGINS:?SENTINEL_CORS_ORIGINS is required}
+      SENTINEL_PUBLIC_API_URL: ${SENTINEL_PUBLIC_API_URL:?SENTINEL_PUBLIC_API_URL is required}
+      SENTINEL_PUBLIC_WEB_URL: ${SENTINEL_PUBLIC_WEB_URL:?SENTINEL_PUBLIC_WEB_URL is required}
+      SENTINEL_VERSION: ${IMAGE_TAG:?IMAGE_TAG is required (pin immutable release tag or git SHA)}
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  worker:
+    env_file:
+      - ../../.env.production
+    environment:
+      SENTINEL_ENV: production
+      SENTINEL_STORAGE_MODE: production
+      SENTINEL_AUTO_CREATE_TABLES: "false"
+      SENTINEL_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:?}:${POSTGRES_PASSWORD:?}@postgres:5432/${POSTGRES_DB:?}
+      SENTINEL_CLICKHOUSE_HOST: clickhouse
+      SENTINEL_CLICKHOUSE_PORT: 8123
+      SENTINEL_CLICKHOUSE_USER: ${SENTINEL_CLICKHOUSE_USER:?}
+      SENTINEL_CLICKHOUSE_PASSWORD: ${SENTINEL_CLICKHOUSE_PASSWORD:?}
+      SENTINEL_CLICKHOUSE_DATABASE: ${SENTINEL_CLICKHOUSE_DATABASE:?}
+      SENTINEL_REDIS_URL: redis://:${REDIS_PASSWORD:?}@redis:6379/0
+      SENTINEL_JWT_SECRET: ${SENTINEL_JWT_SECRET:?}
+      SENTINEL_ENCRYPTION_KEY: ${SENTINEL_ENCRYPTION_KEY:?}
+      SENTINEL_VERSION: ${IMAGE_TAG:?}
+    deploy:
+      resources:
+        limits:
+          memory: 1G
+
+  web:
+    ports: !reset []
+    build:
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:?NEXT_PUBLIC_API_URL is required}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:?NEXT_PUBLIC_WS_URL is required}
+    deploy:
+      resources:
+        limits:
+          memory: 512M
+
+  caddy:
+    image: caddy:2.9-alpine
+    container_name: sentinel-caddy
+    restart: unless-stopped
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?API_DOMAIN is required (e.g. api.sentinel.example.com)}
+      WEB_DOMAIN: ${WEB_DOMAIN:?WEB_DOMAIN is required (e.g. app.sentinel.example.com)}
+      ACME_EMAIL: ${ACME_EMAIL:?ACME_EMAIL is required for Let's Encrypt TLS}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+      web:
+        condition: service_healthy
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:

@@ -4,12 +4,10 @@ from sentinel_sdk import Sentinel
 
 from desktop.companion.state_machine import CatState, CatStateMachine
 from integrations.github.analyzer import analyze_repository_files
-from integrations.litellm.adapter import normalize_litellm_callback
 from services.approvals.policy import evaluate_action_policy
 from services.ingestion.redaction import redact_attributes, redact_text
 from services.investigator.llm import detect_prompt_injection, wrap_untrusted_evidence
 from services.model_advisor.engine import compute_cost_per_successful_task
-from services.normalization.normalizer import parse_otlp_traces_payload
 
 
 def test_redaction_strips_secrets_and_pii():
@@ -38,45 +36,6 @@ def test_raw_prompts_dropped_by_default():
     assert kept["prompt"] == "secret customer question"
 
 
-def test_otlp_genai_trace_normalization():
-    payload = {
-        "resourceSpans": [
-            {
-                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "chatbot"}}]},
-                "scopeSpans": [
-                    {
-                        "spans": [
-                            {
-                                "traceId": "abc123",
-                                "spanId": "span1",
-                                "name": "gen_ai.chat",
-                                "startTimeUnixNano": 1735000000000000000,
-                                "endTimeUnixNano": 1735000000850000000,
-                                "status": {"code": 0},
-                                "attributes": [
-                                    {"key": "gen_ai.system", "value": {"stringValue": "openai"}},
-                                    {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4o-mini"}},
-                                    {"key": "gen_ai.usage.input_tokens", "value": {"intValue": 500}},
-                                    {"key": "gen_ai.usage.output_tokens", "value": {"intValue": 200}},
-                                    {"key": "gen_ai.prompt", "value": {"stringValue": "do not store me"}},
-                                ],
-                            }
-                        ]
-                    }
-                ],
-            }
-        ]
-    }
-    spans, events = parse_otlp_traces_payload(payload, org_id="org1", project_id="proj1")
-    assert len(spans) == 1
-    assert spans[0]["duration_ms"] == 850.0
-    assert len(events) == 1
-    assert events[0]["provider"] == "openai"
-    assert events[0]["model"] == "gpt-4o-mini"
-    assert events[0]["input_tokens"] == 500
-    assert "gen_ai.prompt" not in events[0]["attributes"]
-
-
 def test_cost_per_successful_task_formula():
     assert compute_cost_per_successful_task(10.0, 20) == 0.5
     assert compute_cost_per_successful_task(5.0, 0) is None
@@ -97,23 +56,6 @@ def test_repo_analyzer_ignores_env_and_detects_streamlit():
     assert "SHOULD_NEVER_BE_READ" not in str(res)
     usage_item = next(s for s in res["setup_status"] if "Model usage" in s["item"])
     assert usage_item["configured"] is False
-
-
-def test_litellm_callback_mapping():
-    ev = normalize_litellm_callback(
-        {
-            "call_id": "call-1",
-            "custom_llm_provider": "anthropic",
-            "model": "claude-3-5-haiku-20241022",
-            "usage": {"prompt_tokens": 300, "completion_tokens": 120},
-            "response_time_ms": 480,
-            "metadata": {"feature": "ticket-triage"},
-        }
-    )
-    assert ev["source"] == "litellm"
-    assert ev["provider"] == "anthropic"
-    assert ev["input_tokens"] == 300
-    assert ev["feature"] == "ticket-triage"
 
 
 def test_policy_engine_blocks_forbidden_and_direct_prod_switch():

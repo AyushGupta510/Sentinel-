@@ -2,12 +2,25 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
-from typing import Literal
+from pathlib import Path
+from typing import Any, Literal
 
+from cryptography.fernet import Fernet
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _INSECURE_JWT_DEFAULT = "dev-only-insecure-secret-change-via-SENTINEL_JWT_SECRET-in-production"
+_SECRET_FILE_FIELDS = (
+    "jwt_secret",
+    "encryption_key",
+    "database_url",
+    "clickhouse_url",
+    "clickhouse_password",
+    "redis_url",
+    "metrics_token",
+    "llm_api_key",
+    "embedding_api_key",
+)
 
 
 class Settings(BaseSettings):
@@ -34,6 +47,11 @@ class Settings(BaseSettings):
     refresh_token_expire_days: int = 14
     # Single Fernet key or comma-separated Fernet keys (newest first) for zero-downtime rotation.
     encryption_key: str = ""
+    # Optional bearer token required to scrape /metrics (recommended if /metrics is reachable internally).
+    metrics_token: str = ""
+    # Worker liveness heartbeat file (checked by container HEALTHCHECK).
+    worker_heartbeat_file: str = "/tmp/sentinel_worker_heartbeat"
+    worker_heartbeat_max_age_seconds: int = 90
 
     # Storage backends
     storage_mode: Literal["auto", "local", "production"] = "local"
@@ -64,7 +82,7 @@ class Settings(BaseSettings):
     llm_provider: Literal[
         "none", "openai", "anthropic", "gemini", "groq", "litellm", "openai_compatible"
     ] = "none"
-    llm_model: str = "llama-3.3-70b-versatile"
+    llm_model: str = "openai/gpt-oss-120b"
     llm_api_key: str = ""
     llm_base_url: str = ""
     embedding_provider: Literal["none", "openai", "openai_compatible"] = "none"
@@ -82,6 +100,27 @@ class Settings(BaseSettings):
     @property
     def encryption_keys(self) -> list[str]:
         return [k.strip() for k in self.encryption_key.split(",") if k.strip()]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _load_secret_files(cls, data: Any) -> Any:
+        """Support Docker/Kubernetes `SENTINEL_<FIELD>_FILE` secret mounts when env value is unset."""
+        if not isinstance(data, dict):
+            return data
+        updated = dict(data)
+        for field in _SECRET_FILE_FIELDS:
+            if updated.get(field):
+                continue
+            env_name = f"SENTINEL_{field.upper()}"
+            if os.getenv(env_name):
+                continue
+            file_path = os.getenv(f"{env_name}_FILE", "").strip()
+            if file_path:
+                path = Path(file_path)
+                if not path.is_file():
+                    raise ValueError(f"Secret file configured by {env_name}_FILE does not exist: {file_path}")
+                updated[field] = path.read_text(encoding="utf-8").strip()
+        return updated
 
     def validate_production_config(self) -> None:
         """Fail fast when running in production with unsafe or development-only settings."""
@@ -101,10 +140,25 @@ class Settings(BaseSettings):
             errors.append(
                 "SENTINEL_ENCRYPTION_KEY must be set to a dedicated Fernet key (decoupled from JWT secret)."
             )
+        else:
+            for idx, key in enumerate(self.encryption_keys):
+                try:
+                    Fernet(key.encode("utf-8"))
+                except Exception:
+                    errors.append(
+                        f"SENTINEL_ENCRYPTION_KEY entry #{idx + 1} is not a valid 32-byte urlsafe base64 Fernet key."
+                    )
         if self.storage_mode == "local":
             errors.append("SENTINEL_STORAGE_MODE cannot be 'local' in production (use 'production' or 'auto').")
         if self.database_url.startswith("sqlite"):
             errors.append("SENTINEL_DATABASE_URL cannot use SQLite in production (configure PostgreSQL).")
+        if self.storage_mode == "production":
+            if not self.redis_url:
+                errors.append("SENTINEL_REDIS_URL must be configured when SENTINEL_STORAGE_MODE='production'.")
+            if not self.clickhouse_url and self.clickhouse_password in ("", "sentinel", "changeme"):
+                errors.append(
+                    "SENTINEL_CLICKHOUSE_PASSWORD must be changed from the default when ClickHouse is configured without SENTINEL_CLICKHOUSE_URL."
+                )
         origins = self.cors_origin_list
         if not origins or any(o == "*" for o in origins):
             errors.append("SENTINEL_CORS_ORIGINS must list explicit trusted origins (no wildcard '*').")
@@ -181,10 +235,6 @@ class Settings(BaseSettings):
     @property
     def langfuse_secret_key(self) -> str:
         return os.getenv("LANGFUSE_SECRET_KEY", "")
-
-    @property
-    def litellm_proxy_url(self) -> str:
-        return os.getenv("LITELLM_PROXY_URL", "")
 
     @property
     def litellm_cost_map_url(self) -> str:

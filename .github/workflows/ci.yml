@@ -26,11 +26,33 @@ jobs:
           cache: "pip"
           cache-dependency-path: pyproject.toml
       - name: Install dependencies
-        run: pip install -e ".[dev,ai,otel]"
+        run: pip install -e ".[dev,ai]"
       - name: Lint (ruff)
         run: ruff check apps packages services integrations sdks/python desktop tests
+      - name: Verify Alembic migrations (upgrade/downgrade/upgrade)
+        run: |
+          rm -f /tmp/sentinel_ci_mig.db
+          SENTINEL_DATABASE_URL="sqlite:////tmp/sentinel_ci_mig.db" alembic -c migrations/postgres/alembic.ini upgrade head
+          SENTINEL_DATABASE_URL="sqlite:////tmp/sentinel_ci_mig.db" alembic -c migrations/postgres/alembic.ini downgrade 0001_initial
+          SENTINEL_DATABASE_URL="sqlite:////tmp/sentinel_ci_mig.db" alembic -c migrations/postgres/alembic.ini upgrade head
       - name: Test (pytest)
         run: pytest -v
+
+  ts-sdk:
+    name: TypeScript SDK (@sentinel/sdk)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: sdks/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install devDependencies & build/test
+        run: |
+          npm install --no-audit --no-fund
+          npm test
 
   web:
     name: Web Dashboard (Next.js)

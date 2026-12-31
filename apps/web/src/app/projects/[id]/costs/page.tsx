@@ -21,14 +21,20 @@ export default function CostsPage() {
   const [provider, setProvider] = useState("openai");
   const [costType, setCostType] = useState("provider_billed");
   const [amount, setAmount] = useState("");
+  const [error, setError] = useState<string | null>(null);
 
   async function load() {
-    const [s, a] = await Promise.all([
-      apiFetch(`/api/v1/projects/${id}/costs/summary?hours=24`),
-      apiFetch(`/api/v1/projects/${id}/costs/anomalies`),
-    ]);
-    setSummary(s);
-    setAnomalies(a);
+    setError(null);
+    try {
+      const [s, a] = await Promise.all([
+        apiFetch(`/api/v1/projects/${id}/costs/summary?hours=24`),
+        apiFetch(`/api/v1/projects/${id}/costs/anomalies`),
+      ]);
+      setSummary(s);
+      setAnomalies(a);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load cost intelligence data.");
+    }
   }
 
   useEffect(() => {
@@ -36,26 +42,36 @@ export default function CostsPage() {
   }, [id]);
 
   async function runAnomalyCheck() {
-    await apiFetch(`/api/v1/projects/${id}/costs/detect-anomalies`, { method: "POST" });
-    await load();
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${id}/costs/detect-anomalies`, { method: "POST" });
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to run anomaly detection.");
+    }
   }
 
   async function addBilled(e: React.FormEvent) {
     e.preventDefault();
-    const now = new Date();
-    const start = new Date(now.getTime() - 24 * 3600 * 1000);
-    await apiFetch(`/api/v1/projects/${id}/costs/billed-records`, {
-      method: "POST",
-      body: JSON.stringify({
-        provider,
-        cost_type: costType,
-        amount_usd: Number(amount),
-        period_start: start.toISOString(),
-        period_end: now.toISOString(),
-      }),
-    });
-    setAmount("");
-    await load();
+    setError(null);
+    try {
+      const now = new Date();
+      const start = new Date(now.getTime() - 24 * 3600 * 1000);
+      await apiFetch(`/api/v1/projects/${id}/costs/billed-records`, {
+        method: "POST",
+        body: JSON.stringify({
+          provider,
+          cost_type: costType,
+          amount_usd: Number(amount),
+          period_start: start.toISOString(),
+          period_end: now.toISOString(),
+        }),
+      });
+      setAmount("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save billing record.");
+    }
   }
 
   return (
@@ -73,6 +89,15 @@ export default function CostsPage() {
           </TactileButton>
         }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-5 rounded-[10px] border border-[#EB97AB] bg-[#FCE6EB] px-4 py-3 text-xs text-[#6C1630]"
+        >
+          {error}
+        </div>
+      )}
 
       {summary && (
         <>

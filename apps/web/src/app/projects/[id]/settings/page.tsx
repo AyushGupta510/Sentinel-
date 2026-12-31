@@ -102,6 +102,18 @@ export default function SettingsPage() {
   const [rbContent, setRbContent] = useState("");
   const [repoUrl, setRepoUrl] = useState("");
 
+  // Quick Connect SDK snippets & External integrations
+  const [activeSnippetTab, setActiveSnippetTab] = useState<"python_sdk" | "typescript_sdk">(
+    "python_sdk"
+  );
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const [copiedInstall, setCopiedInstall] = useState(false);
+  const [integrations, setIntegrations] = useState<any[]>([]);
+  const [intProvider, setIntProvider] = useState("github");
+  const [intToken, setIntToken] = useState("");
+  const [intBusy, setIntBusy] = useState(false);
+  const [intNotice, setIntNotice] = useState<string | null>(null);
+
   const [pageError, setPageError] = useState<string | null>(null);
   const [desktopError, setDesktopError] = useState<string | null>(null);
   const [desktopLoading, setDesktopLoading] = useState(false);
@@ -147,6 +159,7 @@ export default function SettingsPage() {
       listDesktopDevices(),
       apiFetch(`/api/v1/projects/${id}/audit-logs?limit=25`),
       apiFetch(`/api/v1/projects/${id}/runbooks`),
+      apiFetch(`/api/v1/projects/${id}/integrations`),
     ]);
 
     const errors: string[] = [];
@@ -184,6 +197,12 @@ export default function SettingsPage() {
       setRunbooks(Array.isArray(results[4].value) ? results[4].value : []);
     } else {
       errors.push("runbooks");
+    }
+
+    if (results[5].status === "fulfilled") {
+      setIntegrations(Array.isArray(results[5].value) ? results[5].value : []);
+    } else {
+      errors.push("integrations");
     }
 
     if (errors.length > 0) {
@@ -404,13 +423,77 @@ export default function SettingsPage() {
   async function analyzeRepo() {
     setPageError(null);
     try {
-      await apiFetch(`/api/v1/projects/${id}/github/analyze`, {
+      const res = await apiFetch(`/api/v1/projects/${id}/github/analyze`, {
         method: "POST",
         body: JSON.stringify({ repo_url: repoUrl }),
       });
+      if (res?.error) {
+        setPageError(String(res.error));
+      }
       await load();
     } catch (err) {
       setPageError(err instanceof Error ? err.message : "Failed to analyze repository.");
+    }
+  }
+
+  async function saveIntegration(e: React.FormEvent) {
+    e.preventDefault();
+    setPageError(null);
+    setIntNotice(null);
+    setIntBusy(true);
+    try {
+      const credentials: Record<string, string> = {};
+      if (intToken.trim()) {
+        credentials.token = intToken.trim();
+        if (intProvider === "langfuse") credentials.secret_key = intToken.trim();
+      }
+      await apiFetch(`/api/v1/projects/${id}/integrations/${intProvider}`, {
+        method: "POST",
+        body: JSON.stringify({
+          credentials,
+          permissions: ["read_only"],
+          config: {},
+        }),
+      });
+      setIntToken("");
+      setIntNotice(`Saved ${intProvider} connection (encrypted at rest).`);
+      await load();
+    } catch (err) {
+      setPageError(err instanceof Error ? err.message : "Failed to save integration.");
+    } finally {
+      setIntBusy(false);
+    }
+  }
+
+  function currentInstallCmd(): string {
+    const install = onboarding?.snippets?.install;
+    if (!install) return "";
+    return activeSnippetTab === "python_sdk" ? install.python || "" : install.typescript || "";
+  }
+
+  function currentSnippetText(): string {
+    const s = onboarding?.snippets;
+    if (!s) return "";
+    return s[activeSnippetTab] || "";
+  }
+
+  async function handleCopyInstall() {
+    const cmd = currentInstallCmd();
+    if (!cmd) return;
+    const ok = await copyText(cmd);
+    if (ok) {
+      setCopiedInstall(true);
+      setTimeout(() => setCopiedInstall(false), 1800);
+    }
+  }
+
+  async function handleCopySnippet() {
+    const txt = currentSnippetText();
+    if (!txt) return;
+    const ok = await copyText(txt);
+    if (ok) {
+      setCopiedSnippet(true);
+      setTimeout(() => setCopiedSnippet(false), 1800);
     }
   }
 
@@ -867,6 +950,122 @@ export default function SettingsPage() {
         </div>
       </FolderSection>
 
+      {/* Quick Connect: Sentinel SDK Integration (SDK-only) */}
+      <FolderSection
+        tab="Quick connect · Sentinel SDK"
+        tabTone="mint"
+        className="mb-6"
+        bodyClassName="space-y-4 p-4 sm:p-5"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <div className="font-display text-sm font-semibold text-[#211C1D]">
+              Integrate via Sentinel SDK (Python or TypeScript)
+            </div>
+            <p className="max-w-2xl text-xs text-[#564F51]">
+              Sentinel integrates exclusively through the lightweight Python and TypeScript SDKs.
+              Your LLM provider keys stay inside your app — Sentinel only receives redacted telemetry
+              events authenticated with <code className="font-mono">X-Sentinel-API-Key</code>.
+            </p>
+          </div>
+          <StatusBadge
+            status={onboarding?.has_telemetry ? "healthy" : "idle"}
+            label={onboarding?.has_telemetry ? "Telemetry live" : "Waiting for first event"}
+          />
+        </div>
+
+        {/* 3-step onboarding checklist */}
+        <div className="grid gap-2.5 sm:grid-cols-3">
+          {[
+            ["1. Create key", "Generate a scoped snt_... key in Project API keys below and set SENTINEL_API_KEY."],
+            ["2. Install SDK", "Install the Python or TypeScript SDK package shown below in your app."],
+            ["3. Wrap LLM calls", "Track calls with sentinel.track(...) — metrics, tokens, latency, and errors flow live."],
+          ].map(([title, desc]) => (
+            <div
+              key={title}
+              className="rounded-[8px] border border-[#DEDCD6] bg-[#F8FAF7] px-3 py-2.5 text-xs"
+            >
+              <div className="font-mono text-[10px] font-semibold uppercase text-[#211C1D]">{title}</div>
+              <div className="mt-0.5 text-[11px] text-[#564F51]">{desc}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* SDK Language Tabs */}
+        <div className="flex flex-wrap gap-1.5">
+          {(
+            [
+              ["python_sdk", "Python SDK"],
+              ["typescript_sdk", "TypeScript SDK"],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveSnippetTab(key)}
+              className={`rounded-full border px-3 py-1.5 font-mono text-[10px] font-semibold transition ${
+                activeSnippetTab === key
+                  ? "border-[#211C1D] bg-[#211C1D] text-white"
+                  : "border-[#DEDCD6] bg-[#F8FAF7] text-[#564F51] hover:border-[#211C1D]"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {/* Install Command */}
+        {currentInstallCmd() && (
+          <div className="flex flex-wrap items-center gap-2 rounded-[10px] border border-[#DEDCD6] bg-[#F8FAF7] px-3.5 py-2.5">
+            <span className="mono-label text-[10px] uppercase text-[#746D70]">Install:</span>
+            <code className="min-w-0 flex-1 break-all rounded-[6px] border border-[#DEDCD6] bg-white px-3 py-1.5 font-mono text-[11px] text-[#211C1D]">
+              {currentInstallCmd()}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyInstall}
+              className="btn-secondary min-h-[34px] px-3 py-1 text-[10px]"
+            >
+              {copiedInstall ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+              {copiedInstall ? "Copied" : "Copy"}
+            </button>
+          </div>
+        )}
+
+        <div className="relative rounded-[10px] border border-[#211C1D] bg-[#191618] p-4">
+          <button
+            type="button"
+            onClick={handleCopySnippet}
+            className="absolute right-3 top-3 inline-flex items-center gap-1 rounded-full border border-white/25 bg-white/10 px-2.5 py-1 font-mono text-[10px] font-medium text-white transition hover:bg-white/20"
+          >
+            {copiedSnippet ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+            {copiedSnippet ? "Copied" : "Copy"}
+          </button>
+          <pre className="overflow-x-auto pr-16 font-mono text-[11px] leading-relaxed text-[#F5F2EA]">
+            {currentSnippetText() || "Loading SDK snippets…"}
+          </pre>
+        </div>
+
+        {/* Deployment & Error Webhook URLs */}
+        {onboarding?.snippets?.webhooks && (
+          <details className="rounded-[10px] border border-[#DEDCD6] bg-[#F8FAF7] px-3.5 py-2.5 text-xs">
+            <summary className="cursor-pointer font-mono text-[10px] font-semibold uppercase text-[#211C1D]">
+              Deployment & error webhooks (GitHub, Vercel, Sentry)
+            </summary>
+            <div className="mt-2.5 space-y-1.5">
+              {Object.entries(onboarding.snippets.webhooks).map(([name, url]) => (
+                <div key={name} className="flex flex-wrap items-center gap-2">
+                  <span className="w-16 font-mono text-[10px] font-semibold uppercase text-[#211C1D]">{name}</span>
+                  <code className="min-w-0 flex-1 break-all font-mono text-[11px] text-[#564F51]">
+                    {String(url)}
+                  </code>
+                </div>
+              ))}
+            </div>
+          </details>
+        )}
+      </FolderSection>
+
       {/* Project API keys */}
       <div className="mb-6 grid gap-4 lg:grid-cols-2">
         <FolderSection tab="Project API keys" tabTone="sky" bodyClassName="space-y-3 p-4 sm:p-5">
@@ -948,10 +1147,69 @@ export default function SettingsPage() {
                 {onboarding.latest_analysis.deployment_target}
               </div>
               <div className="mt-1 break-words">{onboarding.latest_analysis.summary}</div>
+              {Array.isArray(onboarding.latest_analysis.files_scanned) &&
+                onboarding.latest_analysis.files_scanned.length > 0 && (
+                  <div className="mt-2 font-mono text-[10px] text-[#746D70]">
+                    Scanned: {onboarding.latest_analysis.files_scanned.join(", ")}
+                  </div>
+                )}
             </div>
           )}
         </FolderSection>
       </div>
+
+      {/* External Provider Integrations (encrypted credentials per project) */}
+      <FolderSection
+        tab="External integrations (encrypted per project)"
+        tabTone="sky"
+        className="mb-6"
+        bodyClassName="space-y-4 p-4 sm:p-5"
+      >
+        <p className="text-xs text-[#564F51]">
+          Store a read-only GitHub token (for private repos) or provider token for Vercel, Sentry, or Langfuse.
+          Credentials are encrypted with Fernet and never returned in API responses.
+        </p>
+        {intNotice && (
+          <div className="rounded-[8px] border border-[#0F8E62] bg-[#E3F6EE] px-3 py-2 text-xs text-[#0A583D]">
+            {intNotice}
+          </div>
+        )}
+        <form onSubmit={saveIntegration} className="grid gap-2.5 sm:grid-cols-[180px_1fr_auto]">
+          <select
+            className="input"
+            value={intProvider}
+            onChange={(e) => setIntProvider(e.target.value)}
+          >
+            <option value="github">GitHub (private repos)</option>
+            <option value="vercel">Vercel</option>
+            <option value="sentry">Sentry</option>
+            <option value="langfuse">Langfuse</option>
+          </select>
+          <input
+            className="input"
+            type="password"
+            placeholder="Token / secret (stored encrypted)"
+            value={intToken}
+            onChange={(e) => setIntToken(e.target.value)}
+          />
+          <TactileButton variant="dark" type="submit" disabled={intBusy}>
+            {intBusy ? "Saving…" : "Save"}
+          </TactileButton>
+        </form>
+        {integrations.length > 0 && (
+          <div className="flex flex-wrap gap-2">
+            {integrations.map((conn) => (
+              <div
+                key={conn.id}
+                className="inline-flex items-center gap-2 rounded-full border border-[#DEDCD6] bg-[#F8FAF7] px-3 py-1 font-mono text-[11px] text-[#211C1D]"
+              >
+                <span className="font-semibold uppercase">{conn.provider}</span>
+                <StatusBadge status={conn.status === "connected" ? "healthy" : "warning"} label={conn.status} />
+              </div>
+            ))}
+          </div>
+        )}
+      </FolderSection>
 
       <FolderSection
         tab="RAG runbooks"

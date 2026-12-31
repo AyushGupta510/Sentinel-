@@ -159,7 +159,7 @@ class IntegrationConnection(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     org_id: Mapped[str] = mapped_column(ForeignKey("organizations.id", ondelete="CASCADE"), nullable=False, index=True)
     project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
-    provider: Mapped[str] = mapped_column(String(48), nullable=False)  # github|vercel|sentry|langfuse|litellm|webhook
+    provider: Mapped[str] = mapped_column(String(48), nullable=False)  # github|vercel|sentry|langfuse|webhook
     status: Mapped[str] = mapped_column(String(32), default="connected", nullable=False)
     permissions: Mapped[list[str]] = mapped_column(JSON, default=list, nullable=False)
     config: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)

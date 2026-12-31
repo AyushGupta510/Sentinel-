@@ -1,7 +1,12 @@
 FROM python:3.12-slim
 
+ARG SENTINEL_VERSION=0.1.0
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    SENTINEL_VERSION=${SENTINEL_VERSION} \
+    SENTINEL_WORKER_HEARTBEAT_FILE=/tmp/sentinel_worker_heartbeat
+
 WORKDIR /app
-ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
 
 COPY pyproject.toml README.md ./
 COPY apps ./apps
@@ -10,6 +15,13 @@ COPY services ./services
 COPY integrations ./integrations
 COPY migrations ./migrations
 
-RUN pip install --no-cache-dir ".[postgres,clickhouse,redis,ai,otel]"
+RUN pip install --no-cache-dir ".[postgres,clickhouse,redis,ai]" \
+    && useradd --create-home --shell /usr/sbin/nologin sentinel \
+    && chown -R sentinel:sentinel /app
+
+USER sentinel
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+    CMD python -c "import os, time, pathlib; p = pathlib.Path(os.getenv('SENTINEL_WORKER_HEARTBEAT_FILE', '/tmp/sentinel_worker_heartbeat')); max_age = int(os.getenv('SENTINEL_WORKER_HEARTBEAT_MAX_AGE_SECONDS', '90')); assert p.is_file() and (time.time() - float(p.read_text().strip())) < max_age" || exit 1
 
 CMD ["python", "-m", "apps.worker.main"]

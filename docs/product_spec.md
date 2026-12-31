@@ -18,7 +18,7 @@ Sentinel is a production intelligence platform for AI-powered applications built
 ## Customer Journey
 1. Sign in & connect project (GitHub repo + optional deployment platform).
 2. Automated repository analysis (framework, language, AI libraries, models, observability setup).
-3. Enable runtime monitoring via Sentinel SDK, OpenTelemetry OTLP, or optional LiteLLM gateway.
+3. Enable runtime monitoring via the Sentinel SDK (Python or TypeScript).
 4. Establish baseline telemetry & cost accounting.
 5. View health, costs, deployments, and incidents in Next.js dashboard (and optional PySide6 cat companion).
 6. Investigate incidents via LangGraph + RAG.

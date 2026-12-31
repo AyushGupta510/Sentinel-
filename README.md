@@ -51,7 +51,6 @@ Sentinel is a production intelligence platform built as a **modular monolith** (
 flowchart LR
     subgraph Clients["Connected Apps & Users"]
         SDK["Python / TS SDKs"]
-        OTel["OpenTelemetry / OTLP"]
         Webhooks["GitHub / Vercel / Sentry"]
         Web["Next.js 15 Dashboard"]
         Cat["PySide6 Desktop Companion"]
@@ -61,7 +60,7 @@ flowchart LR
         API["apps/api (FastAPI :8000)"]
         Worker["apps/worker (15s poll loop)"]
         Services["services/ (Ingestion, Engines A/B/C, Investigator, Policy, Onboarding)"]
-        Integrations["integrations/ (GitHub, Vercel, Sentry, Langfuse, LiteLLM)"]
+        Integrations["integrations/ (GitHub, Vercel, Sentry, Langfuse)"]
     end
 
     subgraph Storage["Data Layer (Prod / Local Fallback)"]
@@ -71,7 +70,6 @@ flowchart LR
     end
 
     SDK --> API
-    OTel --> API
     Webhooks --> API
     Web <-->|REST + WebSocket| API
     Cat <-->|HTTPS + WebSocket| API
@@ -89,7 +87,7 @@ flowchart LR
 | # | Component | Primary Location |
 |---|---|---|
 | 1 | Project Onboarding | `services/onboarding/`, `integrations/github/` |
-| 2 | Integration Layer & SDKs | `sdks/python/`, `sdks/typescript/`, `integrations/{github,vercel,sentry,langfuse,litellm}/` |
+| 2 | Integration Layer & SDKs | `sdks/python/`, `sdks/typescript/`, `integrations/{github,vercel,sentry,langfuse}/` |
 | 3 | Telemetry Ingestion & Normalization | `services/ingestion/`, `services/normalization/` |
 | 4 | Data & Analytics Layer | `packages/core/{db,analytics,queue,models}.py`, `migrations/` |
 | 5 | Reliability Engine (Engine A) | `services/reliability/engine.py` |
@@ -186,19 +184,18 @@ Enforced controls across the backend:
 - **Post-Action Verification & Audit Trail:** Approved actions execute via `execute_permitted_action`, verify measurable outcomes via `verify_outcome`, and append immutable records to `audit_logs`.
 
 ### 6. Telemetry Ingestion, Redaction & Normalization
-- Accepts Sentinel event batches (`max 500/batch`), logs, metrics, LiteLLM callbacks, and OpenTelemetry OTLP traces/metrics (`/v1/traces`, `/v1/metrics`).
+- Accepts Sentinel SDK event batches (`max 500/batch`), logs, and metrics via `/api/v1/ingest/*`.
 - Dual-layer redaction runs **client-side (SDKs)** and **server-side (`services/ingestion/redaction.py`)** before storage.
 - **Privacy by default:** Raw prompts and completions are stripped/dropped unless a project explicitly opts in.
-- Canonical event normalization (`services/normalization/normalizer.py`) unifies SDK events, OTLP GenAI spans/metrics, and LiteLLM payloads into a single schema.
+- Canonical event normalization (`services/normalization/normalizer.py`) validates and normalizes SDK telemetry into a single schema.
 - Configurable rate limits (`600/min` ingest, `240/min` API by default) and per-project retention pruning in the worker loop.
 
 ### 7. Onboarding, Integrations & Official SDKs
-- **Onboarding Service (`services/onboarding/service.py`):** Generates project-specific integration snippets.
+- **Onboarding Service (`services/onboarding/service.py`):** Generates SDK-only project onboarding snippets (Python & TypeScript).
 - **GitHub (`integrations/github/analyzer.py`):** Read-only repository inspection by default (detects frameworks like Streamlit/FastAPI/Next.js, AI libraries, models, and observability setup); strictly ignores `.env` and forbidden secret files; parses deployment webhooks.
 - **Vercel (`integrations/vercel/client.py`):** Lists deployments via API and parses deployment webhooks.
 - **Sentry (`integrations/sentry/adapter.py`):** Converts Sentry webhooks into normalized Sentinel log records.
 - **Langfuse (`integrations/langfuse/adapter.py`):** Fetches traces from Langfuse hosts.
-- **LiteLLM (`integrations/litellm/adapter.py`):** Normalizes LiteLLM proxy callbacks and supports optional gateway profile in Docker Compose.
 - **Python SDK (`sdks/python/`, package `sentinel-sdk-python`):** Lightweight `httpx` client (`requires-python >= 3.10`) with client-side redaction that never swallows application errors.
 - **TypeScript SDK (`sdks/typescript/`, package `@sentinel/sdk`):** Zero-runtime-dependency TypeScript/Node.js SDK with build & test scripts.
 
@@ -312,15 +309,12 @@ Interactive OpenAPI docs are served at **`http://localhost:8000/docs`**.
 | `GET` | `/api/v1/projects/{project_id}/audit-logs` |
 | `GET` | `/api/v1/projects/{project_id}/product-metrics` |
 
-### Telemetry & OTLP Ingestion (`apps/api/routers/ingest.py`)
+### SDK Telemetry Ingestion (`apps/api/routers/ingest.py`)
 | Method | Path |
 |---|---|
 | `POST` | `/api/v1/ingest/events` |
 | `POST` | `/api/v1/ingest/logs` |
 | `POST` | `/api/v1/ingest/metrics` |
-| `POST` | `/api/v1/ingest/litellm` |
-| `POST` | `/v1/traces` (OTLP/HTTP) |
-| `POST` | `/v1/metrics` (OTLP/HTTP) |
 
 ### Observability, Incidents, Costs & Model Advisor (`apps/api/routers/observability.py`)
 | Method | Path |
@@ -383,11 +377,11 @@ Project_Sentinel/
 │   ├── ingestion/           # Ingestion pipelines + PII/secret redaction
 │   ├── investigator/        # 14-node LangGraph workflow, RAG retriever, LLM & injection guards
 │   ├── model_advisor/       # Workload evals, Cost per successful task, 3-tier recs, staging compare
-│   ├── normalization/       # Canonical event & OTLP traces/metrics normalizers
+│   ├── normalization/       # Canonical SDK event normalizer
 │   ├── notifications/       # WebSocket hub, cat-state mapping, signed outbound webhooks
-│   ├── onboarding/          # SDK & integration onboarding snippet builder
+│   ├── onboarding/          # SDK-only onboarding snippet builder
 │   └── reliability/         # Default alert rules, health calculation, incident creation
-├── integrations/            # Adapters for GitHub, Langfuse, LiteLLM, Sentry, Vercel
+├── integrations/            # Adapters for GitHub, Langfuse, Sentry, Vercel
 ├── sdks/
 │   ├── python/              # sentinel-sdk-python
 │   └── typescript/          # @sentinel/sdk
@@ -397,8 +391,7 @@ Project_Sentinel/
 │   ├── clickhouse/          # 001_init.sql (MergeTree + AggregatingMergeTree DDL)
 │   └── postgres/            # Alembic config, env.py, 0001_initial.py
 ├── infra/
-│   ├── docker/              # docker-compose.yml + Dockerfiles (api, web, worker)
-│   └── opentelemetry/       # otel-collector-config.yaml (gRPC/HTTP, redacts auth/prompt/completion)
+│   └── docker/              # docker-compose.yml + Dockerfiles (api, web, worker)
 ├── examples/demo_app/       # Customer-support AI demo simulator (app.py, streamlit_app.py)
 ├── tests/                   # conftest.py, unit/test_core_engines.py, integration/test_end_to_end.py
 ├── docs/                    # Product spec, architecture, data model, security, checklist, design system
@@ -443,11 +436,10 @@ Services started:
 - **`postgres`** (`pgvector/pgvector:pg16`) — Port `5432`
 - **`clickhouse`** (`clickhouse/clickhouse-server:24.8`) — Ports `8123`, `9000` (auto-loads `001_init.sql`)
 - **`redis`** (`redis:7.4-alpine`, AOF enabled) — Port `6379`
-- **`otel-collector`** (`otel-collector-contrib:0.114.0`) — Ports `4317` (gRPC), `4318` (HTTP); strips `authorization`, `gen_ai.prompt`, and `gen_ai.completion` before forwarding to `api`
+- **`migrate`** — One-shot Alembic migration runner
 - **`api`** — Port `8000`
 - **`worker`** — Background worker connected to Postgres, ClickHouse & Redis
 - **`web`** — Next.js dashboard on Port `3000`
-- **`litellm`** *(optional, `--profile gateway`)* — LiteLLM Proxy on Port `4000`
 
 ---
 
@@ -465,10 +457,8 @@ make lint   # ruff check apps packages services integrations sdks/python desktop
 - **Unit (`tests/unit/test_core_engines.py`):**
   - `test_redaction_strips_secrets_and_pii`
   - `test_raw_prompts_dropped_by_default`
-  - `test_otlp_genai_trace_normalization`
   - `test_cost_per_successful_task_formula`
   - `test_repo_analyzer_ignores_env_and_detects_streamlit`
-  - `test_litellm_callback_mapping`
   - `test_policy_engine_blocks_forbidden_and_direct_prod_switch`
   - `test_prompt_injection_detection_and_wrapping`
   - `test_python_sdk_redacts_and_never_swallows_errors`

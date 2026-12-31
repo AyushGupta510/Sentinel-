@@ -18,14 +18,20 @@ _SENSITIVE_KEY_PARTS = (
     "private_key",
     "encryption_key",
     "credential",
+    "database_url",
+    "redis_url",
+    "clickhouse_url",
+    "dsn",
 )
 
 _SECRET_VALUE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bsk-[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_API_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"), "[REDACTED_GITHUB_TOKEN]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
     (re.compile(r"\bsnt_[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_SENTINEL_KEY]"),
     (re.compile(r"\bcat_[A-Za-z0-9_\-]{16,}\b"), "[REDACTED_DEVICE_TOKEN]"),
     (re.compile(r"(?i)bearer\s+[A-Za-z0-9\-._~+/]+=*"), "Bearer [REDACTED_TOKEN]"),
+    (re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b"), "[REDACTED_EMAIL]"),
 ]
 
 

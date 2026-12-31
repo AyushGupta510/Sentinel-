@@ -10,8 +10,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.deps import get_bus, get_current_user, require_project_access
+from apps.api.deps import get_bus, get_current_user, get_store, require_project_access
 from integrations.github.analyzer import fetch_and_analyze_github_repo
+from integrations.langfuse.adapter import fetch_langfuse_traces
+from integrations.vercel.client import list_vercel_deployments
+from packages.core.analytics import AnalyticsStore
 from packages.core.config import get_settings
 from packages.core.db import get_db
 from packages.core.models import (
@@ -29,6 +32,7 @@ from packages.core.models import (
 from packages.core.queue import RuntimeBus
 from packages.core.security import decrypt_secret, encrypt_secret, generate_api_key
 from services.approvals.policy import can_role_decide, record_audit
+from services.ingestion.pipeline import ingest_events
 from services.onboarding.service import build_onboarding_snippets
 from services.reliability.engine import ensure_default_alert_rules
 
@@ -456,7 +460,7 @@ def upsert_integration(
     user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    if provider not in ("github", "vercel", "sentry", "langfuse", "litellm", "webhook"):
+    if provider not in ("github", "vercel", "sentry", "langfuse", "webhook"):
         raise HTTPException(status_code=400, detail="Unsupported integration provider")
     project, _ = require_project_access(project_id, user, db, min_role="admin")
     conn = db.scalar(
@@ -500,6 +504,98 @@ def upsert_integration(
         details={"permissions": conn.permissions},
     )
     return {"id": conn.id, "provider": conn.provider, "status": conn.status, "permissions": conn.permissions, "config": conn.config}
+
+
+def _load_integration_creds(db: Session, project: Project, provider: str) -> tuple[IntegrationConnection | None, dict[str, Any]]:
+    conn = db.scalar(
+        select(IntegrationConnection).where(
+            IntegrationConnection.project_id == project.id,
+            IntegrationConnection.org_id == project.org_id,
+            IntegrationConnection.provider == provider,
+        )
+    )
+    if not conn or not conn.encrypted_credentials:
+        return conn, {}
+    try:
+        parsed = json.loads(decrypt_secret(conn.encrypted_credentials))
+        return conn, parsed if isinstance(parsed, dict) else {}
+    except (ValueError, json.JSONDecodeError):
+        return conn, {}
+
+
+@router.post("/projects/{project_id}/integrations/vercel/sync")
+async def sync_vercel_deployments(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project, _ = require_project_access(project_id, user, db, min_role="developer")
+    conn, creds = _load_integration_creds(db, project, "vercel")
+    api_token = str(creds.get("token") or creds.get("api_token") or get_settings().vercel_api_token).strip()
+    if not api_token:
+        raise HTTPException(status_code=400, detail="Vercel API token not configured for this project.")
+    vercel_project_id = str((conn.config if conn else {}).get("vercel_project_id") or "") or None
+    deps = await list_vercel_deployments(api_token, vercel_project_id=vercel_project_id, limit=20)
+    imported = 0
+    for d in deps:
+        exists = db.scalar(
+            select(Deployment.id).where(
+                Deployment.project_id == project.id,
+                Deployment.source == "vercel",
+                Deployment.version == d["version"],
+            )
+        )
+        if exists:
+            continue
+        db.add(Deployment(org_id=project.org_id, project_id=project.id, **d))
+        imported += 1
+    if conn:
+        conn.last_synced_at = datetime.now(UTC)
+    db.commit()
+    return {"fetched": len(deps), "imported": imported}
+
+
+@router.post("/projects/{project_id}/integrations/langfuse/sync")
+async def sync_langfuse_traces(
+    project_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    store: AnalyticsStore = Depends(get_store),
+    bus: RuntimeBus = Depends(get_bus),
+):
+    project, _ = require_project_access(project_id, user, db, min_role="developer")
+    settings = get_settings()
+    conn, creds = _load_integration_creds(db, project, "langfuse")
+    host = str((conn.config if conn else {}).get("host") or creds.get("host") or settings.langfuse_host)
+    pub = str(creds.get("public_key") or settings.langfuse_public_key).strip()
+    sec = str(creds.get("secret_key") or creds.get("token") or settings.langfuse_secret_key).strip()
+    if not pub or not sec:
+        raise HTTPException(status_code=400, detail="Langfuse public_key and secret_key are required.")
+    traces = await fetch_langfuse_traces(host, pub, sec, limit=25)
+    raw_events = []
+    for t in traces:
+        if not isinstance(t, dict):
+            continue
+        raw_events.append(
+            {
+                "event_id": f"lf-{t.get('id', '')}" if t.get("id") else None,
+                "trace_id": str(t.get("id") or ""),
+                "timestamp": t.get("timestamp"),
+                "environment": str(t.get("environment") or "production").lower(),
+                "service_name": str(t.get("name") or "langfuse"),
+                "feature": str(t.get("name") or "langfuse"),
+                "provider": "unknown",
+                "model": str((t.get("metadata") or {}).get("model") or "unknown") if isinstance(t.get("metadata"), dict) else "unknown",
+                "latency_ms": float(t.get("latency") or 0.0) * 1000.0,
+                "status": "error" if str(t.get("level") or "").upper() == "ERROR" else "ok",
+                "source": "langfuse",
+            }
+        )
+    res = ingest_events(db, store, bus, project, raw_events, default_source="langfuse") if raw_events else {"accepted": 0, "new_incidents": []}
+    if conn:
+        conn.last_synced_at = datetime.now(UTC)
+        db.commit()
+    return {"fetched": len(traces), "accepted": res["accepted"], "new_incidents": res["new_incidents"]}
 
 
 @router.get("/projects/{project_id}/deployments")

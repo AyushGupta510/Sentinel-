@@ -4,14 +4,15 @@ import re
 from datetime import UTC, datetime
 
 import jwt
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from apps.api.deps import get_current_user, require_org_membership
+from apps.api.deps import get_bus, get_current_user, require_org_membership
 from packages.core.db import get_db
 from packages.core.models import Membership, Organization, RefreshToken, User
+from packages.core.queue import RuntimeBus
 from packages.core.security import (
     create_access_token,
     create_refresh_token,
@@ -56,7 +57,16 @@ class AddMemberRequest(BaseModel):
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest, db: Session = Depends(get_db)):
+def register(
+    payload: RegisterRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    bus: RuntimeBus = Depends(get_bus),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, _rem = bus.rate_limiter.allow(f"auth_register:{client_ip}", limit=10, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many signup attempts; please wait a minute.")
     email = payload.email.strip().lower()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Email already registered")
@@ -96,7 +106,16 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/login")
-def login(payload: LoginRequest, db: Session = Depends(get_db)):
+def login(
+    payload: LoginRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    bus: RuntimeBus = Depends(get_bus),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, _rem = bus.rate_limiter.allow(f"auth_login:{client_ip}", limit=20, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many login attempts; please wait a minute.")
     email = payload.email.strip().lower()
     user = db.scalar(select(User).where(User.email == email))
     if not user or not verify_password(payload.password, user.password_hash):
@@ -127,7 +146,16 @@ def login(payload: LoginRequest, db: Session = Depends(get_db)):
 
 
 @router.post("/auth/refresh")
-def refresh(payload: RefreshRequest, db: Session = Depends(get_db)):
+def refresh(
+    payload: RefreshRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+    bus: RuntimeBus = Depends(get_bus),
+):
+    client_ip = request.client.host if request.client else "unknown"
+    allowed, _rem = bus.rate_limiter.allow(f"auth_refresh:{client_ip}", limit=30, window_seconds=60)
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_429_TOO_MANY_REQUESTS, detail="Too many token refresh attempts.")
     try:
         decoded = decode_token(payload.refresh_token, expected_type="refresh")
     except jwt.PyJWTError as exc:

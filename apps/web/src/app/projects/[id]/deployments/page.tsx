@@ -19,16 +19,22 @@ export default function DeploymentsPage() {
   const [logs, setLogs] = useState<any[]>([]);
   const [version, setVersion] = useState("");
   const [env, setEnv] = useState("production");
+  const [error, setError] = useState<string | null>(null);
 
   async function load() {
-    const [d, t, l] = await Promise.all([
-      apiFetch(`/api/v1/projects/${id}/deployments`),
-      apiFetch(`/api/v1/projects/${id}/traces?limit=40`),
-      apiFetch(`/api/v1/projects/${id}/logs?limit=40`),
-    ]);
-    setDeployments(d);
-    setTraces(t);
-    setLogs(l);
+    setError(null);
+    try {
+      const [d, t, l] = await Promise.all([
+        apiFetch(`/api/v1/projects/${id}/deployments`),
+        apiFetch(`/api/v1/projects/${id}/traces?limit=40`),
+        apiFetch(`/api/v1/projects/${id}/logs?limit=40`),
+      ]);
+      setDeployments(d);
+      setTraces(t);
+      setLogs(l);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load deployments and traces.");
+    }
   }
 
   useEffect(() => {
@@ -38,24 +44,38 @@ export default function DeploymentsPage() {
   async function addDeploy(e: React.FormEvent) {
     e.preventDefault();
     if (!version.trim()) return;
-    await apiFetch(`/api/v1/projects/${id}/deployments`, {
-      method: "POST",
-      body: JSON.stringify({ version, environment: env, source: "manual", status: "succeeded" }),
-    });
-    setVersion("");
-    await load();
+    setError(null);
+    try {
+      await apiFetch(`/api/v1/projects/${id}/deployments`, {
+        method: "POST",
+        body: JSON.stringify({ version, environment: env, source: "manual", status: "succeeded" }),
+      });
+      setVersion("");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to record deployment.");
+    }
   }
 
   return (
     <AppShell projectId={id}>
       <DashboardPageHeader
-        eyebrow="Observability · Releases & OTLP"
+        eyebrow="Observability · Releases & Traces"
         tone="lavender"
         title="Deployments,"
         highlight="traces & logs"
         subtitle="Release history correlated with model usage and redacted runtime logs."
         rightVisual={<PixelCompanion catId="luna" state="monitoring" size={56} showProp />}
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-5 rounded-[10px] border border-[#EB97AB] bg-[#FCE6EB] px-4 py-3 text-xs text-[#6C1630]"
+        >
+          {error}
+        </div>
+      )}
 
       <FolderSection tab="Record deployment" tabTone="yellow" className="mb-6" bodyClassName="p-5">
         <form onSubmit={addDeploy} className="grid gap-3 md:grid-cols-[1fr_200px_auto]">

@@ -33,9 +33,9 @@ CREATE TABLE IF NOT EXISTS telemetry_events
     user_hash              String,
     attributes             Map(String, String)
 )
-ENGINE = MergeTree()
+ENGINE = ReplacingMergeTree()
 PARTITION BY toYYYYMM(timestamp)
-ORDER BY (org_id, project_id, environment, timestamp, trace_id)
+ORDER BY (org_id, project_id, environment, timestamp, trace_id, event_id)
 TTL toDateTime(timestamp) + INTERVAL 90 DAY;
 
 CREATE TABLE IF NOT EXISTS otel_spans

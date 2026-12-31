@@ -37,10 +37,18 @@ def test_full_end_to_end_sentinel_journey(client):
 
     ingest_headers = {"X-Sentinel-API-Key": raw_k2}
 
-    # 3. Repository analysis + onboarding snippets
+    # 3. Repository analysis + SDK-only onboarding snippets
     onboard = client.get(f"/api/v1/projects/{pid}/onboarding", headers=headers).json()
-    assert "python_sdk" in onboard["snippets"]
-    assert "opentelemetry" in onboard["snippets"]
+    snippets = onboard["snippets"]
+    assert snippets["recommended_option"] == "sdk"
+    assert snippets["integration_mode"] == "sdk_only"
+    assert "python_sdk" in snippets
+    assert "typescript_sdk" in snippets
+    assert "smart_gateway" not in snippets
+    assert "opentelemetry" not in snippets
+    assert "litellm_callback" not in snippets
+    assert "curl_test" not in snippets
+    assert "webhooks" in snippets
 
     # 4. Runbook RAG indexing (including an injection attempt that must be isolated!)
     rb = client.post(
@@ -109,29 +117,39 @@ def test_full_end_to_end_sentinel_journey(client):
     logs = client.get(f"/api/v1/projects/{pid}/logs", headers=headers).json()
     assert "sk-123456" not in logs[0]["message"]
 
-    # 6. Verify OTLP traces endpoint + LiteLLM ingestion
-    otlp_res = client.post(
-        "/v1/traces",
+    # 6. Verify SDK-only ingestion & that removed non-SDK gateways return 404
+    sdk_ev = client.post(
+        "/api/v1/ingest/events",
         headers=ingest_headers,
         json={
-            "resourceSpans": [{
-                "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": "support"}}]},
-                "scopeSpans": [{"spans": [{
-                    "traceId": "t1", "spanId": "s1", "name": "chat",
-                    "startTimeUnixNano": int(now.timestamp() * 1e9),
-                    "endTimeUnixNano": int((now.timestamp() + 0.4) * 1e9),
-                    "attributes": [
-                        {"key": "gen_ai.system", "value": {"stringValue": "openai"}},
-                        {"key": "gen_ai.request.model", "value": {"stringValue": "gpt-4o-mini"}},
-                        {"key": "gen_ai.usage.input_tokens", "value": {"intValue": 300}},
-                        {"key": "gen_ai.usage.output_tokens", "value": {"intValue": 100}},
-                    ],
-                }]}],
-            }]
+            "events": [
+                {
+                    "source": "sdk_ts",
+                    "feature": "sdk-check",
+                    "provider": "openai",
+                    "model": "gpt-4o-mini",
+                    "input_tokens": 300,
+                    "output_tokens": 100,
+                    "latency_ms": 400,
+                    "status": "ok",
+                }
+            ]
         },
     )
-    assert otlp_res.status_code == 202
-    assert otlp_res.json()["spans_accepted"] == 1
+    assert sdk_ev.status_code == 202
+    assert sdk_ev.json()["accepted"] == 1
+    assert client.post("/gateway/openai/v1/chat/completions", headers=ingest_headers, json={}).status_code == 404
+    assert client.post("/api/v1/ingest/litellm", headers=ingest_headers, json={}).status_code == 404
+    assert client.post("/v1/traces", headers=ingest_headers, json={}).status_code == 404
+    assert client.post("/v1/metrics", headers=ingest_headers, json={}).status_code == 404
+    assert (
+        client.post(
+            f"/api/v1/projects/{pid}/integrations/litellm",
+            headers=headers,
+            json={"credentials": {"token": "x"}},
+        ).status_code
+        == 400
+    )
 
     # 7. Cost intelligence distinguishes all 3 cost types & detects anomalies
     client.post(

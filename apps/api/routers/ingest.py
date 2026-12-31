@@ -3,11 +3,11 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from prometheus_client import Counter
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from apps.api.deps import authenticate_ingest_key, get_bus, get_store
-from integrations.litellm.adapter import normalize_litellm_callback
 from packages.core.analytics import AnalyticsStore
 from packages.core.config import get_settings
 from packages.core.db import get_db
@@ -17,12 +17,16 @@ from services.ingestion.pipeline import (
     ingest_events,
     ingest_logs,
     ingest_metrics,
-    ingest_otlp_metrics,
-    ingest_otlp_traces,
 )
 from services.notifications.hub import create_notification, hub, notification_to_payload
 
 router = APIRouter(tags=["ingestion"])
+
+INGEST_EVENTS_TOTAL = Counter(
+    "sentinel_ingest_events_total",
+    "Total SDK telemetry events processed by ingestion",
+    ["outcome"],
+)
 
 
 class EventsBatchRequest(BaseModel):
@@ -50,6 +54,8 @@ async def ingest_events_endpoint(
     if len(payload.events) > max_batch:
         raise HTTPException(status_code=413, detail=f"Batch exceeds max size of {max_batch}")
     result = ingest_events(db, store, bus, project, payload.events)
+    INGEST_EVENTS_TOTAL.labels("accepted").inc(int(result.get("accepted", 0)))
+    INGEST_EVENTS_TOTAL.labels("rejected").inc(int(result.get("rejected", 0)))
     if result["new_incidents"]:
         note = create_notification(
             db,
@@ -92,38 +98,3 @@ def ingest_metrics_endpoint(
         raise HTTPException(status_code=413, detail=f"Batch exceeds max size of {max_batch}")
     count = ingest_metrics(store, project, payload.metrics)
     return {"accepted": count}
-
-
-@router.post("/api/v1/ingest/litellm", status_code=status.HTTP_202_ACCEPTED)
-def ingest_litellm_endpoint(
-    payload: dict[str, Any],
-    auth: tuple[Project, APIKey] = Depends(authenticate_ingest_key),
-    db: Session = Depends(get_db),
-    store: AnalyticsStore = Depends(get_store),
-    bus: RuntimeBus = Depends(get_bus),
-):
-    project, _ = auth
-    canonical = normalize_litellm_callback(payload)
-    return ingest_events(db, store, bus, project, [canonical], default_source="litellm")
-
-
-@router.post("/v1/traces", status_code=status.HTTP_202_ACCEPTED)
-def otlp_traces_endpoint(
-    payload: dict[str, Any],
-    auth: tuple[Project, APIKey] = Depends(authenticate_ingest_key),
-    db: Session = Depends(get_db),
-    store: AnalyticsStore = Depends(get_store),
-    bus: RuntimeBus = Depends(get_bus),
-):
-    project, _ = auth
-    return ingest_otlp_traces(db, store, bus, project, payload)
-
-
-@router.post("/v1/metrics", status_code=status.HTTP_202_ACCEPTED)
-def otlp_metrics_endpoint(
-    payload: dict[str, Any],
-    auth: tuple[Project, APIKey] = Depends(authenticate_ingest_key),
-    store: AnalyticsStore = Depends(get_store),
-):
-    project, _ = auth
-    return ingest_otlp_metrics(store, project, payload)

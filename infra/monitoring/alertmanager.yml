@@ -1,0 +1,16 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: "sentinel-webhook"
+  group_by: ["alertname", "severity"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+
+receivers:
+  - name: "sentinel-webhook"
+    webhook_configs:
+      # Replace with your real PagerDuty, Slack-bridge, or incident webhook URL before enabling alerts.
+      - url: "https://alerts.example.com/sentinel-hook"
+        send_resolved: true

@@ -35,10 +35,10 @@ const NAV_ITEMS = [
 ];
 
 const INTEGRATIONS = [
-  "OpenTelemetry",
+  "Python SDK",
+  "TypeScript SDK",
   "LangGraph",
   "LangSmith",
-  "LiteLLM",
   "pgvector RAG",
   "GitHub Analyzer",
   "Vercel",
@@ -499,7 +499,7 @@ export function LandingShowcase({
             <PixelSparkle color="#FAE261" size={16} />
             <div>
               <div className="font-display text-lg font-semibold tracking-tight text-[#211C1D]">
-                From first OTLP trace to verified remediation.
+                From first SDK event to verified remediation.
               </div>
               <div className="font-mono text-[11px] text-[#0A583D]">
                 Deterministic policy checks · versioned cost snapshots · read-only repo analysis
@@ -823,7 +823,7 @@ export function LandingShowcase({
           >
             <div>
               <MonoLabel tone="mint" className="mb-3">
-                AI Observability · OTLP & Redaction
+                AI Observability · SDK & Redaction
               </MonoLabel>
               <h3 className="font-display text-2xl font-semibold tracking-tight text-[#211C1D]">
                 Correlate every deploy with redacted logs.
@@ -836,7 +836,7 @@ export function LandingShowcase({
 
             <div className="mt-6 overflow-hidden rounded-[10px] border border-[#211C1D] bg-[#211C1D] text-[11px] font-mono text-[#F8FAF7]">
               <div className="flex items-center justify-between border-b border-white/10 px-3.5 py-2 text-[10px] text-[#B9E7D5]">
-                <span>otlp/traces · redacted stream</span>
+                <span>sdk/events · redacted stream</span>
                 <span>deploy: v1.5.0</span>
               </div>
               <div className="space-y-1.5 p-3.5 leading-relaxed">
@@ -871,7 +871,7 @@ export function LandingShowcase({
                   From repo scan to verified fix.
                 </h2>
                 <p className="mt-4 text-sm leading-relaxed text-[#564F51]">
-                  Drop in the Python or TypeScript SDK—or point Sentinel at an OTLP endpoint.
+                  Drop in the Python or TypeScript SDK to stream redacted telemetry straight to Sentinel.
                   Repository scanning is strictly read-only and never touches <code>.env</code>.
                 </p>
               </div>
@@ -891,7 +891,7 @@ export function LandingShowcase({
                   num: "01",
                   word: "connect",
                   tone: "peach" as const,
-                  desc: "Generate a scoped SDK key, emit traces from Python/TS or OpenTelemetry, and pair your optional desktop cat companion.",
+                  desc: "Generate a scoped SDK key, wrap LLM calls with the Python or TypeScript SDK, and pair your optional desktop cat companion.",
                 },
                 {
                   num: "02",

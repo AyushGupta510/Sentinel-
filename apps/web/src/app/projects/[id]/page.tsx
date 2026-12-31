@@ -28,11 +28,16 @@ export default function ProjectOverviewPage() {
   const { id } = useParams<{ id: string }>();
   const [data, setData] = useState<any>(null);
   const [hours, setHours] = useState(24);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    setError(null);
     apiFetch(`/api/v1/projects/${id}/overview?hours=${hours}`)
       .then(setData)
-      .catch(() => setData(null));
+      .catch((err) => {
+        setData(null);
+        setError(err instanceof Error ? err.message : "Failed to load project overview.");
+      });
   }, [id, hours]);
 
   return (
@@ -66,6 +71,15 @@ export default function ProjectOverviewPage() {
           </div>
         }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-5 rounded-[10px] border border-[#EB97AB] bg-[#FCE6EB] px-4 py-3 text-xs text-[#6C1630]"
+        >
+          {error}
+        </div>
+      )}
 
       {data && (
         <>

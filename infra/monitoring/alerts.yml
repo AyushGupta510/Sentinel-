@@ -1,0 +1,48 @@
+groups:
+  - name: sentinel_platform
+    rules:
+      - alert: SentinelApiDown
+        expr: up{job="sentinel-api"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sentinel API scrape target is down"
+          description: "Prometheus has failed to scrape sentinel-api for over 1 minute."
+
+      - alert: SentinelHighHttp5xxRate
+        expr: |
+          sum(rate(sentinel_http_requests_total{status=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(sentinel_http_requests_total[5m])), 0.001) > 0.02
+        for: 3m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Sentinel API 5xx error rate exceeds 2%"
+          description: "More than 2% of API responses returned HTTP 5xx over the last 5 minutes."
+
+      - alert: SentinelHighHttpLatencyP95
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(sentinel_http_request_duration_seconds_bucket{route!="/ws/notifications"}[5m])) by (le)
+          ) > 2.0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sentinel API p95 latency exceeds 2s"
+          description: "HTTP p95 response duration has exceeded 2 seconds for 5 minutes."
+
+      - alert: SentinelIngestRejectionsHigh
+        expr: |
+          sum(rate(sentinel_ingest_events_total{outcome="rejected"}[5m]))
+          /
+          clamp_min(sum(rate(sentinel_ingest_events_total[5m])), 0.001) > 0.05
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "SDK event rejection rate exceeds 5%"
+          description: "More than 5% of ingested SDK telemetry events are being rejected."

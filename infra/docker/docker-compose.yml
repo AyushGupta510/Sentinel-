@@ -1,7 +1,14 @@
+x-logging: &default-logging
+  driver: "json-file"
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: pgvector/pgvector:pg16
     container_name: sentinel-postgres
+    restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-sentinel}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sentinel}
@@ -15,10 +22,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    logging: *default-logging
 
   clickhouse:
     image: clickhouse/clickhouse-server:24.8
     container_name: sentinel-clickhouse
+    restart: unless-stopped
     environment:
       CLICKHOUSE_USER: ${SENTINEL_CLICKHOUSE_USER:-sentinel}
       CLICKHOUSE_PASSWORD: ${SENTINEL_CLICKHOUSE_PASSWORD:-sentinel}
@@ -34,10 +43,12 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    logging: *default-logging
 
   redis:
     image: redis:7.4-alpine
     container_name: sentinel-redis
+    restart: unless-stopped
     command: ["redis-server", "--appendonly", "yes"]
     ports:
       - "6379:6379"
@@ -48,24 +59,18 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
 
-  otel-collector:
-    image: otel/opentelemetry-collector-contrib:0.114.0
-    container_name: sentinel-otel-collector
-    command: ["--config=/etc/otelcol-contrib/config.yaml"]
-    volumes:
-      - ../opentelemetry/otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
-    ports:
-      - "4317:4317"
-      - "4318:4318"
-    depends_on:
-      - api
-
-  api:
+  # One-shot Alembic migration runner so scaled API/worker replicas never race at startup.
+  migrate:
+    image: sentinel-api:${IMAGE_TAG:-local}
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.api
-    container_name: sentinel-api
+      args:
+        SENTINEL_VERSION: ${IMAGE_TAG:-0.1.0}
+    container_name: sentinel-migrate
+    command: ["alembic", "-c", "migrations/postgres/alembic.ini", "upgrade", "head"]
     env_file:
       - ../../.env
     environment:
@@ -74,21 +79,58 @@ services:
       SENTINEL_CLICKHOUSE_HOST: clickhouse
       SENTINEL_CLICKHOUSE_PORT: 8123
       SENTINEL_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+
+  api:
+    image: sentinel-api:${IMAGE_TAG:-local}
+    build:
+      context: ../..
+      dockerfile: infra/docker/Dockerfile.api
+      args:
+        SENTINEL_VERSION: ${IMAGE_TAG:-0.1.0}
+    container_name: sentinel-api
+    restart: unless-stopped
+    command: ["uvicorn", "apps.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers", "--forwarded-allow-ips=*"]
+    env_file:
+      - ../../.env
+    environment:
+      SENTINEL_STORAGE_MODE: production
+      SENTINEL_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-sentinel}:${POSTGRES_PASSWORD:-sentinel}@postgres:5432/${POSTGRES_DB:-sentinel}
+      SENTINEL_CLICKHOUSE_HOST: clickhouse
+      SENTINEL_CLICKHOUSE_PORT: 8123
+      SENTINEL_REDIS_URL: redis://redis:6379/0
+      SENTINEL_PUBLIC_API_URL: ${SENTINEL_PUBLIC_API_URL:-http://localhost:8000}
+      SENTINEL_PUBLIC_WEB_URL: ${SENTINEL_PUBLIC_WEB_URL:-http://localhost:3000}
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       clickhouse:
         condition: service_healthy
       redis:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/readyz', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      start_period: 25s
+      retries: 4
+    logging: *default-logging
 
   worker:
+    image: sentinel-worker:${IMAGE_TAG:-local}
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.worker
+      args:
+        SENTINEL_VERSION: ${IMAGE_TAG:-0.1.0}
     container_name: sentinel-worker
+    restart: unless-stopped
     env_file:
       - ../../.env
     environment:
@@ -98,36 +140,60 @@ services:
       SENTINEL_CLICKHOUSE_PORT: 8123
       SENTINEL_REDIS_URL: redis://redis:6379/0
     depends_on:
-      postgres:
-        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
       clickhouse:
         condition: service_healthy
       redis:
         condition: service_healthy
+    logging: *default-logging
 
   web:
+    image: sentinel-web:${IMAGE_TAG:-local}
     build:
       context: ../..
       dockerfile: infra/docker/Dockerfile.web
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000}
+        NEXT_PUBLIC_WS_URL: ${NEXT_PUBLIC_WS_URL:-ws://localhost:8000}
     container_name: sentinel-web
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
-      NEXT_PUBLIC_WS_URL: ws://localhost:8000
+    restart: unless-stopped
     ports:
       - "3000:3000"
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    logging: *default-logging
 
-  litellm:
-    image: ghcr.io/berriai/litellm:main-latest
-    container_name: sentinel-litellm
-    profiles: ["gateway"]
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: sentinel-prometheus
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    volumes:
+      - ../monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - promdata:/prometheus
     ports:
-      - "4000:4000"
-    environment:
-      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-sentinel-gateway}
+      - "127.0.0.1:9090:9090"
+    depends_on:
+      api:
+        condition: service_healthy
+    logging: *default-logging
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: sentinel-alertmanager
+    profiles: ["monitoring"]
+    restart: unless-stopped
+    volumes:
+      - ../monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "127.0.0.1:9093:9093"
+    logging: *default-logging
 
 volumes:
   pgdata:
   chdata:
   redisdata:
+  promdata:

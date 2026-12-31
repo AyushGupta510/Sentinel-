@@ -1,0 +1,104 @@
+# Render Blueprint for managed PaaS deployment (alternative to self-hosted Docker Compose).
+# ClickHouse Cloud must be provisioned externally and wired via SENTINEL_CLICKHOUSE_URL.
+# Deploy apps/web separately on Vercel (Root Directory: apps/web) with NEXT_PUBLIC_API_URL & NEXT_PUBLIC_WS_URL.
+#
+# Do NOT treat a green Render deploy as production ready until:
+#   python scripts/verify_deployment.py --api-url https://<api-host> --web-url https://<web-host> --require-production
+# exits 0.
+
+databases:
+  - name: sentinel-postgres
+    plan: starter
+    databaseName: sentinel
+    user: sentinel
+    postgresMajorVersion: "16"
+
+services:
+  - type: redis
+    name: sentinel-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+
+  - type: web
+    name: sentinel-api
+    runtime: docker
+    dockerfilePath: ./infra/docker/Dockerfile.api
+    dockerContext: .
+    plan: starter
+    preDeployCommand: alembic -c migrations/postgres/alembic.ini upgrade head
+    healthCheckPath: /readyz
+    envVars:
+      - key: SENTINEL_ENV
+        value: production
+      - key: SENTINEL_STORAGE_MODE
+        value: production
+      - key: SENTINEL_AUTO_CREATE_TABLES
+        value: "false"
+      - key: RUN_MIGRATIONS
+        value: "false"
+      - key: SENTINEL_DATABASE_URL
+        fromDatabase:
+          name: sentinel-postgres
+          property: connectionString
+      - key: SENTINEL_REDIS_URL
+        fromService:
+          type: redis
+          name: sentinel-redis
+          property: connectionString
+      - key: SENTINEL_CLICKHOUSE_URL
+        sync: false
+      - key: SENTINEL_JWT_SECRET
+        sync: false
+      - key: SENTINEL_ENCRYPTION_KEY
+        sync: false
+      - key: SENTINEL_METRICS_TOKEN
+        sync: false
+      - key: SENTINEL_CORS_ORIGINS
+        sync: false
+      - key: SENTINEL_PUBLIC_API_URL
+        sync: false
+      - key: SENTINEL_PUBLIC_WEB_URL
+        sync: false
+      - key: SENTINEL_LLM_PROVIDER
+        value: none
+      - key: SENTINEL_LLM_API_KEY
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      - key: VERCEL_WEBHOOK_SECRET
+        sync: false
+      - key: SENTRY_WEBHOOK_SECRET
+        sync: false
+
+  - type: worker
+    name: sentinel-worker
+    runtime: docker
+    dockerfilePath: ./infra/docker/Dockerfile.worker
+    dockerContext: .
+    plan: starter
+    envVars:
+      - key: SENTINEL_ENV
+        value: production
+      - key: SENTINEL_STORAGE_MODE
+        value: production
+      - key: SENTINEL_AUTO_CREATE_TABLES
+        value: "false"
+      - key: SENTINEL_DATABASE_URL
+        fromDatabase:
+          name: sentinel-postgres
+          property: connectionString
+      - key: SENTINEL_REDIS_URL
+        fromService:
+          type: redis
+          name: sentinel-redis
+          property: connectionString
+      - key: SENTINEL_CLICKHOUSE_URL
+        sync: false
+      - key: SENTINEL_JWT_SECRET
+        sync: false
+      - key: SENTINEL_ENCRYPTION_KEY
+        sync: false
+      - key: SENTINEL_LLM_PROVIDER
+        value: none
+      - key: SENTINEL_LLM_API_KEY
+        sync: false

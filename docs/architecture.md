@@ -4,7 +4,7 @@ Sentinel uses a **modular monolith** (single FastAPI application with clear inte
 
 ## Ten Logical Components
 1. **Project Onboarding** (`services/onboarding/`, `integrations/github/`)
-2. **Integration Layer** (`sdks/python/`, `sdks/typescript/`, `integrations/{github,vercel,sentry,langfuse,litellm}/`)
+2. **Integration Layer** (`sdks/python/`, `sdks/typescript/`, `integrations/{github,vercel,sentry,langfuse}/`)
 3. **Telemetry Ingestion** (`services/ingestion/`, `services/normalization/`)
 4. **Data & Analytics Layer** (PostgreSQL+pgvector, ClickHouse, Redis; local repository-compatible mode when external servers are absent)
 5. **Reliability Engine** (`services/reliability/`) — deterministic rules & incident lifecycle

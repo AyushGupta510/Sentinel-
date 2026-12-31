@@ -807,6 +807,7 @@ class EvalCaseRequest(BaseModel):
     prompt_input: str
     expected_output: str = ""
     rubric: str = ""
+    expected_json_keys: list[str] = Field(default_factory=list)
     tags: list[str] = Field(default_factory=list)
 
 
@@ -874,6 +875,21 @@ def create_eval_dataset(
     db.add(ds)
     db.commit()
     return {"id": ds.id, **payload.model_dump(), "case_count": 0}
+
+
+@router.delete("/projects/{project_id}/eval-datasets/{dataset_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_eval_dataset(
+    project_id: str,
+    dataset_id: str,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    project, _ = require_project_access(project_id, user, db, min_role="developer")
+    ds = db.scalar(select(EvalDataset).where(EvalDataset.id == dataset_id, EvalDataset.project_id == project.id))
+    if not ds:
+        raise HTTPException(status_code=404, detail="Dataset not found")
+    db.delete(ds)
+    db.commit()
 
 
 @router.post("/projects/{project_id}/eval-datasets/{dataset_id}/cases", status_code=status.HTTP_201_CREATED)

@@ -19,17 +19,28 @@ export default function IncidentsPage() {
   const [selectedId, setSelectedId] = useState<string>("");
   const [detail, setDetail] = useState<any>(null);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   async function loadList() {
-    const list = await apiFetch(`/api/v1/projects/${id}/incidents`);
-    setIncidents(list);
-    if (!selectedId && list.length > 0) setSelectedId(list[0].id);
+    setError(null);
+    try {
+      const list = await apiFetch(`/api/v1/projects/${id}/incidents`);
+      setIncidents(list);
+      if (!selectedId && list.length > 0) setSelectedId(list[0].id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load incidents.");
+    }
   }
 
   async function loadDetail(incId: string) {
     if (!incId) return;
-    const d = await apiFetch(`/api/v1/projects/${id}/incidents/${incId}`);
-    setDetail(d);
+    setError(null);
+    try {
+      const d = await apiFetch(`/api/v1/projects/${id}/incidents/${incId}`);
+      setDetail(d);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load incident details.");
+    }
   }
 
   useEffect(() => {
@@ -43,12 +54,15 @@ export default function IncidentsPage() {
   async function investigate() {
     if (!selectedId) return;
     setBusy(true);
+    setError(null);
     try {
       await apiFetch(`/api/v1/projects/${id}/incidents/${selectedId}/investigate`, {
         method: "POST",
       });
       await loadList();
       await loadDetail(selectedId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Incident investigation failed.");
     } finally {
       setBusy(false);
     }
@@ -56,6 +70,7 @@ export default function IncidentsPage() {
 
   async function decideApproval(appId: string, decision: "approve" | "reject") {
     setBusy(true);
+    setError(null);
     try {
       await apiFetch(`/api/v1/projects/${id}/approvals/${appId}/decide`, {
         method: "POST",
@@ -63,6 +78,8 @@ export default function IncidentsPage() {
       });
       await loadList();
       await loadDetail(selectedId);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to record approval decision.");
     } finally {
       setBusy(false);
     }
@@ -97,6 +114,15 @@ export default function IncidentsPage() {
           ) : undefined
         }
       />
+
+      {error && (
+        <div
+          role="alert"
+          className="mb-5 rounded-[10px] border border-[#EB97AB] bg-[#FCE6EB] px-4 py-3 text-xs text-[#6C1630]"
+        >
+          {error}
+        </div>
+      )}
 
       <div className="grid gap-5 lg:grid-cols-[320px_1fr]">
         <FolderSection tab="Incident queue" tabTone="pink" bodyClassName="space-y-2 p-4">
