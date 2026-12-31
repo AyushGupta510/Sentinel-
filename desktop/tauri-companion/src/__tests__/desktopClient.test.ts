@@ -41,6 +41,8 @@ class FakeWebSocket {
 
 const originalFetch = globalThis.fetch;
 const originalWebSocket = globalThis.WebSocket;
+const realSetTimeout = globalThis.setTimeout;
+const realDateNow = Date.now;
 
 afterEach(() => {
   FakeWebSocket.instances = [];
@@ -49,9 +51,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-async function flushMicrotasks(turns = 5): Promise<void> {
-  for (let i = 0; i < turns; i += 1) {
-    await Promise.resolve();
+async function waitForCondition(predicate: () => boolean, timeoutMs = 2000): Promise<void> {
+  const deadline = realDateNow() + timeoutMs;
+  while (!predicate()) {
+    if (realDateNow() > deadline) {
+      throw new Error("Timed out waiting for async client condition");
+    }
+    await new Promise<void>((resolve) => realSetTimeout(resolve, 0));
   }
 }
 
@@ -133,7 +139,7 @@ describe("SentinelDesktopClient", () => {
     });
 
     client.start();
-    await flushMicrotasks();
+    await waitForCondition(() => FakeWebSocket.instances.length === 1);
 
     // REST succeeded, WS not open yet -> must NOT emit online=true prematurely.
     expect(client.apiReachable).toBe(true);
@@ -143,7 +149,7 @@ describe("SentinelDesktopClient", () => {
 
     // Opening socket emits online=true, dispatches cached state, and fetches history.
     FakeWebSocket.instances[0].triggerOpen();
-    await flushMicrotasks();
+    await waitForCondition(() => events.length === 1 && recovered.length === 1);
 
     expect(client.wsConnected).toBe(true);
     expect(connChanges).toEqual([true]);
@@ -158,7 +164,7 @@ describe("SentinelDesktopClient", () => {
     await vi.advanceTimersByTimeAsync(999);
     expect(FakeWebSocket.instances).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(1);
-    await flushMicrotasks();
+    await waitForCondition(() => FakeWebSocket.instances.length === 2);
     expect(FakeWebSocket.instances).toHaveLength(2);
 
     client.stop();
@@ -181,7 +187,7 @@ describe("SentinelDesktopClient", () => {
     });
 
     rest401Client.start();
-    await flushMicrotasks();
+    await waitForCondition(() => authErrors.length === 1);
 
     expect(authErrors).toHaveLength(1);
     expect(connChanges).toEqual([false]);
@@ -203,7 +209,7 @@ describe("SentinelDesktopClient", () => {
     });
 
     ws4401Client.start();
-    await flushMicrotasks();
+    await waitForCondition(() => FakeWebSocket.instances.length === 1);
     expect(FakeWebSocket.instances).toHaveLength(1);
 
     FakeWebSocket.instances[0].close(4401);
