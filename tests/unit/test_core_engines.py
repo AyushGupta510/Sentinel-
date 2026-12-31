@@ -58,6 +58,39 @@ def test_repo_analyzer_ignores_env_and_detects_streamlit():
     assert usage_item["configured"] is False
 
 
+def test_repo_analyzer_monorepo_framework_priority_and_no_false_positives():
+    files = {
+        "pyproject.toml": 'dependencies = ["fastapi>=0.115.0", "uvicorn>=0.32.0"]\n',
+        "apps/api/main.py": "from fastapi import FastAPI\napp = FastAPI()\n# get next item from queue\n",
+        "apps/web/package.json": '{"dependencies": {"next": "15.1.3", "react": "^19.0.0"}}\n',
+        "examples/demo_app/streamlit_app.py": "import streamlit as st\nst.title('demo')\n",
+        "integrations/vercel/client.py": "def parse_vercel_webhook(): pass\n",
+        "infra/docker/Dockerfile.api": "FROM python:3.12-slim\n",
+    }
+    res = analyze_repository_files(files, repo_url="https://github.com/acme/monorepo")
+    assert res["framework"] == "FastAPI"
+    assert res["deployment_target"] == "Docker"
+
+    # Standalone Next.js app with Vercel config
+    nextjs_res = analyze_repository_files(
+        {
+            "package.json": '{"dependencies": {"next": "15.0.0", "openai": "^4.0.0"}}\n',
+            "vercel.json": '{"framework": "nextjs"}\n',
+        }
+    )
+    assert nextjs_res["framework"] == "Next.js"
+    assert nextjs_res["deployment_target"] == "Vercel"
+
+    # Python script containing the word 'next' + unrelated package.json must NOT falsely match Next.js
+    non_next = analyze_repository_files(
+        {
+            "package.json": '{"dependencies": {"lodash": "4.17.21"}}\n',
+            "app.py": "x = next(iter([1, 2]))\n",
+        }
+    )
+    assert non_next["framework"] == "unknown"
+
+
 def test_policy_engine_blocks_forbidden_and_direct_prod_switch():
     assert evaluate_action_policy("delete_database")["decision"] == "denied"
     assert evaluate_action_policy("unknown_shell_exec")["decision"] == "denied"

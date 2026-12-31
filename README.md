@@ -422,7 +422,7 @@ make desktop     # Launch PySide6 desktop cat companion (requires: pip install -
 ```
 
 Optional Python dependency groups in `pyproject.toml`:
-`postgres` (`psycopg`, `pgvector`) · `clickhouse` (`clickhouse-connect`) · `redis` (`redis`) · `ai` (`langchain-core`, `langgraph`, `langsmith`) · `otel` (`opentelemetry-*`) · `desktop` (`PySide6`) · `dev` (`pytest`, `pytest-asyncio`, `ruff`).
+`postgres` (`psycopg`, `pgvector`) · `clickhouse` (`clickhouse-connect`) · `redis` (`redis`) · `ai` (`langchain-core`, `langgraph`, `langsmith`) · `desktop` (`PySide6`) · `dev` (`pytest`, `pytest-asyncio`, `ruff`).
 
 ---
 
@@ -464,7 +464,7 @@ make lint   # ruff check apps packages services integrations sdks/python desktop
   - `test_python_sdk_redacts_and_never_swallows_errors`
   - `test_desktop_cat_state_machine_and_filters`
 
-**CI (`.github/workflows/ci.yml`):** Runs on push/PR to `main` — Python 3.12 (`pip install -e ".[dev,ai,otel]"`, `ruff check`, `pytest -v`) and Node 22 (`npm ci`, `npm run lint`, `npm run build` in `apps/web`).
+**CI (`.github/workflows/ci.yml`):** Runs on push/PR to `main` — Python 3.12 (`pip install -e ".[dev,ai]"`, `ruff check`, Alembic migration cycle, `pytest -v`), TypeScript SDK (`npm test`), Web Dashboard (`npm run build`), and Tauri Companion (`npm test`, `npm run build`, native builds).
 
 ---
 
