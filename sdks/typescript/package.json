@@ -24,9 +24,10 @@
     "node": ">=18"
   },
   "scripts": {
-    "build": "tsc",
-    "test": "npm run build && node --test dist/*.test.js",
-    "prepublishOnly": "npm test"
+    "build": "tsc -p tsconfig.build.json",
+    "build:tests": "tsc -p tsconfig.json",
+    "test": "npm run build:tests && node --test dist/*.test.js",
+    "prepublishOnly": "rm -rf dist && npm test && rm -f dist/*.test.js dist/*.test.d.ts && npm run build"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

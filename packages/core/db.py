@@ -17,9 +17,19 @@ _engine: Engine | None = None
 _SessionLocal: sessionmaker[Session] | None = None
 
 
+def normalize_database_url(database_url: str) -> str:
+    """Normalize managed PaaS Postgres URLs (`postgres://`, `postgresql://`) to psycopg v3."""
+    url = (database_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg://" + url[len("postgres://") :]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg://" + url[len("postgresql://") :]
+    return url
+
+
 def build_engine(database_url: str | None = None) -> Engine:
     settings = get_settings()
-    url = database_url or settings.database_url
+    url = normalize_database_url(database_url or settings.database_url)
     connect_args: dict = {}
     engine_kwargs: dict = {"pool_pre_ping": True, "future": True}
     if url.startswith("sqlite"):

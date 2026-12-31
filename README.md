@@ -477,8 +477,8 @@ See [`.env.example`](.env.example) for the complete template (never commit `.env
 - **Quotas:** `SENTINEL_DEFAULT_RETENTION_DAYS`, `SENTINEL_RATE_LIMIT_INGEST_PER_MIN`, `SENTINEL_RATE_LIMIT_API_PER_MIN`, `SENTINEL_MAX_INGEST_BATCH_SIZE`
 - **Sentinel AI & RAG:** `SENTINEL_LLM_PROVIDER`, `SENTINEL_LLM_MODEL`, `SENTINEL_LLM_API_KEY`, `SENTINEL_EMBEDDING_PROVIDER`, `SENTINEL_EMBEDDING_MODEL`, `SENTINEL_EMBEDDING_DIM`
 - **LangSmith:** `LANGSMITH_TRACING`, `LANGSMITH_API_KEY`, `LANGSMITH_PROJECT`
-- **Integrations:** `GITHUB_*`, `VERCEL_*`, `SENTRY_*`, `LANGFUSE_*`, `LITELLM_*`
-- **Self-Observability & Web:** `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`
+- **Integrations:** `GITHUB_*`, `VERCEL_*`, `SENTRY_*`, `LANGFUSE_*`, `LITELLM_COST_MAP_URL`
+- **Web Dashboard:** `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_WS_URL`
 
 ---
 
@@ -488,6 +488,7 @@ See [`.env.example`](.env.example) for the complete template (never commit `.env
 - [docs/architecture.md](docs/architecture.md) — Modular monolith architecture & storage split
 - [docs/data_model.md](docs/data_model.md) — Canonical telemetry event fields, cost types & recommendation formula
 - [docs/security.md](docs/security.md) — Enforced security & tenant-isolation rules
+- [docs/production_deployment.md](docs/production_deployment.md) — Production deployment, secrets, monitoring, verification & rollback runbook
 - [docs/checklist.md](docs/checklist.md) — Phase 0–9 implementation checklist
 - [docs/sentinel_universe_design_system.md](docs/sentinel_universe_design_system.md) — Unified palette, typography, astronaut cats & sprite states
 - `Obsidian Vault/` — Original product planning notes and diagrams (kept untouched as the source of truth)

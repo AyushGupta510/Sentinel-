@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from apps.api.main import create_app
 from apps.worker.main import _cleanup_expired_auth_artifacts, run_worker_cycle
 from packages.core.config import Settings, get_settings
-from packages.core.db import db_session
+from packages.core.db import db_session, normalize_database_url
 from packages.core.logging import redact_sensitive_fields
 from packages.core.models import DesktopPairingSession, RefreshToken, User
 from packages.core.security import decrypt_secret, encrypt_secret, hash_api_key
@@ -212,6 +212,22 @@ def test_worker_prunes_expired_refresh_tokens_and_pairing_sessions(client: TestC
         rt_pruned, ps_pruned = _cleanup_expired_auth_artifacts(db, datetime.now(UTC))
         assert rt_pruned >= 1
         assert ps_pruned >= 1
+
+
+def test_normalize_database_url_maps_paas_postgres_to_psycopg():
+    assert (
+        normalize_database_url("postgres://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert (
+        normalize_database_url("postgresql://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert (
+        normalize_database_url("postgresql+psycopg://u:p@host:5432/db")
+        == "postgresql+psycopg://u:p@host:5432/db"
+    )
+    assert normalize_database_url("sqlite:///./local.db") == "sqlite:///./local.db"
 
 
 def test_production_app_hides_docs_and_sets_hsts(monkeypatch):
