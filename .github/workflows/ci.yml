@@ -28,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: pip install -e ".[dev,ai]"
       - name: Lint (ruff)
-        run: ruff check apps packages services integrations sdks/python desktop tests
+        run: ruff check apps packages services integrations sdks/python desktop scripts tests
       - name: Verify Alembic migrations (upgrade/downgrade/upgrade)
         run: |
           rm -f /tmp/sentinel_ci_mig.db
@@ -49,10 +49,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-      - name: Install devDependencies & build/test
+          cache: "npm"
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Test & verify production build
         run: |
-          npm install --no-audit --no-fund
           npm test
+          rm -rf dist && npm run build
 
   web:
     name: Web Dashboard (Next.js)
@@ -153,7 +157,7 @@ jobs:
         run: npm ci
       - name: Run Rust unit tests (cargo test)
         working-directory: desktop/tauri-companion
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        run: cargo test --locked --manifest-path src-tauri/Cargo.toml
       - name: Build native Tauri bundles
         working-directory: desktop/tauri-companion
         env:

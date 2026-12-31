@@ -83,12 +83,15 @@ jobs:
         with:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
-      - name: Install, build, and test
+          cache: "npm"
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - name: Install, test, and build clean dist
         run: |
-          npm install --no-audit --no-fund
+          npm ci
           npm test
+          rm -rf dist && npm run build
       - name: Pack tarball artifact
-        run: npm pack
+        run: npm pack && tar -tzf sentinel-sdk-*.tgz
       - name: Upload tarball artifact
         uses: actions/upload-artifact@v4
         with:
